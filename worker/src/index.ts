@@ -1,5 +1,6 @@
 import {
   clearOverlays,
+  getAdvancedProfiles,
   getMeetingSnapshots,
   getOverlays,
   getRaceSnapshots,
@@ -9,6 +10,7 @@ import {
   settleT2mLock,
   upsertOverlays,
 } from "./d1Storage";
+import { attachAdvancedProfiles, syncAdvancedBatch } from "./hkjcAdvanced";
 import { buildFallbackMeeting, fetchLiveHkjcMeeting, refreshMeetingOddsOnly } from "./hkjcLive";
 import { buildBacktestSummary, evaluateMeeting } from "./quantEngine";
 import { Env, MeetingConfig, RawMeeting } from "./types";
@@ -225,7 +227,7 @@ export default {
         const body = {
           status: "ok",
           runtime: "cloudflare-workers",
-          version: "2.2.0",
+          version: "3.0.0",
           data_mode: meeting.data_mode,
           meeting_date: meeting.meeting_date,
           venue: meeting.venue,
@@ -240,10 +242,14 @@ export default {
 
       if (method === "GET" && path === "/api/meeting") {
         const config = parseConfig(url);
-        const [{ meeting, cacheHit }, overlays] = await Promise.all([
+        const [{ meeting, cacheHit }, overlays, advMap] = await Promise.all([
           getOrFetchRawMeeting(env, ctx, false),
           getOverlays(env.DB),
+          getAdvancedProfiles(env.DB),
         ]);
+
+        // Hydrate real HKJC running positions, 400m/200m sectionals, and barrier trials
+        attachAdvancedProfiles(meeting, advMap);
 
         // Hydrate snapshot history from D1 (non-fatal if empty)
         try {
@@ -420,6 +426,25 @@ export default {
           });
         }
 
+        if (method === "POST" && path === "/api/admin/sync/advanced") {
+          const { meeting, cacheHit } = await getOrFetchRawMeeting(env, ctx, false);
+          if (meeting.data_mode !== "HKJC_LIVE") {
+            return jsonResponse(
+              { ok: false, detail: "Live HKJC meeting unavailable for advanced sync" },
+              503,
+            );
+          }
+          const maxFetches = cacheHit ? 16 : 12;
+          const res = await syncAdvancedBatch(env.DB, meeting, maxFetches);
+          return jsonResponse({
+            ok: true,
+            action: "sync_advanced",
+            meeting_date: meeting.meeting_date,
+            ...res,
+            timestamp: new Date().toISOString(),
+          });
+        }
+
         const lockMatch = path.match(/^\/api\/admin\/lock-t2m\/(\d+)$/);
         if (method === "POST" && lockMatch) {
           const raceNo = parseInt(lockMatch[1], 10);
@@ -539,6 +564,43 @@ export default {
       const msg = err instanceof Error ? err.message : String(err);
       console.log(JSON.stringify({ event: "unhandled_error", path, method, error: msg, ms: Date.now() - startedAt }));
       return jsonResponse({ detail: "Internal server error", error: msg }, 500);
+    }
+  },
+
+  async scheduled(
+    event: { cron?: string; scheduledTime?: number },
+    env: Env,
+    ctx: ExecutionContext,
+  ): Promise<void> {
+    const startedAt = Date.now();
+    try {
+      const { meeting, cacheHit } = await getOrFetchRawMeeting(env, ctx, false);
+      if (meeting.data_mode !== "HKJC_LIVE") {
+        console.log(JSON.stringify({ event: "cron_skip", reason: meeting.data_mode, cron: event.cron }));
+        return;
+      }
+      const res = await syncAdvancedBatch(env.DB, meeting, cacheHit ? 16 : 12);
+      console.log(
+        JSON.stringify({
+          event: "cron_sync_advanced",
+          cron: event.cron,
+          meeting_date: meeting.meeting_date,
+          phase: res.phase,
+          fetched: res.fetched,
+          remaining: res.remaining,
+          coverage: res.coverage,
+          ms: Date.now() - startedAt,
+        }),
+      );
+    } catch (err) {
+      console.log(
+        JSON.stringify({
+          event: "cron_error",
+          cron: event.cron,
+          error: err instanceof Error ? err.message : String(err),
+          ms: Date.now() - startedAt,
+        }),
+      );
     }
   },
 };

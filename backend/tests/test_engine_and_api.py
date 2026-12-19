@@ -173,6 +173,76 @@ class TestQuantEngineAndAPI(unittest.TestCase):
         self.assertEqual(mx["live_fct_odds"][i1][i2], 24.0)
         self.assertIn("HK Local Velocity Only", res["races"][0]["hkausdiff"]["status"])
 
+    def test_hkjc_advanced_parsers_offline(self) -> None:
+        from backend.hkjc_advanced import (
+            parse_barrier_trials_html,
+            parse_horse_history_html,
+            parse_sectional_time_html,
+        )
+
+        # Synthetic horse history table with 沿途/走位/完成 and localresults link
+        horse_html = """
+        <table>
+          <tr><th>場次</th><th>名次</th><th>日期</th><th>馬場</th><th>途程</th><th>沿途走位</th><th>完成時間</th></tr>
+          <tr>
+            <td><a href="localresults?racedate=2026/11/14&Racecourse=ST&RaceNo=1">180</a></td>
+            <td>1</td><td>14/11/26</td><td>沙田草地</td><td>1200</td>
+            <td>3</td><td>G</td><td>C5</td><td>1</td><td>J</td><td>62</td><td>120</td><td>10</td><td>1100</td>
+            <td>8 7 1</td>
+          </tr>
+        </table>
+        """
+        hp = parse_horse_history_html("L438", horse_html)
+        self.assertEqual(hp["runs_parsed"], 1)
+        self.assertEqual(hp["true_running_style"], "LP")
+        self.assertEqual(hp["recent_running_positions"], "8-7-1")
+        self.assertEqual(hp["recent_races"], [{"date": "2026-11-14", "race_no": 1, "dist": 1200}])
+
+        # Synthetic sectional time table with 過終點 header
+        sec_html = """
+        <div>1200米</div>
+        <table>
+          <tr><th>名次</th><th>馬號</th><th>馬名</th><th>第1段</th><th>過終點</th><th>時間</th></tr>
+          <tr>
+            <td>1</td><td>1</td><td>精算無雙 (L438)</td>
+            <td>24.50</td>
+            <td>22.40 10.90 11.50</td>
+            <td>1:09.10</td>
+          </tr>
+          <tr>
+            <td>2</td><td>2</td><td>星系之錶 (K177)</td>
+            <td>24.10</td>
+            <td>23.40 11.30 12.10</td>
+            <td>1:09.60</td>
+          </tr>
+        </table>
+        """
+        sp = parse_sectional_time_html(sec_html)
+        self.assertTrue(sp["hasData"])
+        self.assertEqual(sp["distance"], 1200)
+        self.assertAlmostEqual(sp["median_final_400m"], 22.9, places=2)
+        self.assertAlmostEqual(sp["entries"]["L438"]["final_400m"], 22.4, places=2)
+        self.assertAlmostEqual(sp["entries"]["L438"]["closing_400m_vs_field"], 0.5, places=2)
+        self.assertAlmostEqual(sp["entries"]["L438"]["fatigue_200m"], 0.6, places=2)
+
+        # Synthetic barrier trial table with 沿途走勢評述
+        bt_html = """
+        <div>18/12/2026</div>
+        <table>
+          <tr><th>馬名</th><th>c1</th><th>c2</th><th>c3</th><th>c4</th><th>c5</th><th>走位</th><th>時間</th><th>c8</th><th>沿途走勢評述</th></tr>
+          <tr>
+            <td>幸運駒 (K010)</td><td>-</td><td>-</td><td>-</td><td>-</td><td>-</td>
+            <td>1 1 1</td><td>1:10.22</td><td>-</td><td>中段起放出，推騎下帶到</td>
+          </tr>
+        </table>
+        """
+        bt = parse_barrier_trials_html(bt_html)
+        self.assertIn("K010", bt)
+        self.assertEqual(bt["K010"]["bt_date"], "2026-12-18")
+        self.assertEqual(bt["K010"]["bt_pos"], "1-1-1")
+        self.assertEqual(bt["K010"]["bt_comment_zh"], "中段起放出，推騎下帶到")
+
+
 
 @unittest.skipUnless(HAS_HTTPX, "httpx not installed; HTTP API tests run via live server verification")
 class TestFastApiEndpoints(unittest.TestCase):

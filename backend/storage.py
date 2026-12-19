@@ -93,6 +93,47 @@ class Storage:
 
                 CREATE INDEX IF NOT EXISTS idx_odds_snapshots_lookup
                 ON odds_snapshots (meeting_date, race_no, horse_no, id DESC);
+
+                CREATE TABLE IF NOT EXISTS horse_advanced_profiles (
+                    brand_code TEXT PRIMARY KEY,
+                    horse_name_zh TEXT,
+                    runs_parsed INTEGER NOT NULL DEFAULT 0,
+                    true_running_style TEXT,
+                    avg_early_pos_pct REAL,
+                    avg_mid_pos_pct REAL,
+                    avg_finish_gain REAL,
+                    recent_running_positions TEXT,
+                    avg_early_400m_vs_field REAL,
+                    avg_final_400m_s REAL,
+                    avg_final_400m_vs_field REAL,
+                    avg_last_200m_s REAL,
+                    avg_last_200m_fatigue REAL,
+                    sectional_runs_count INTEGER NOT NULL DEFAULT 0,
+                    bt_date TEXT,
+                    bt_pos TEXT,
+                    bt_time TEXT,
+                    bt_comment_zh TEXT,
+                    recent_races_json TEXT,
+                    updated_at TEXT NOT NULL
+                );
+
+                CREATE TABLE IF NOT EXISTS race_sectional_cache (
+                    race_key TEXT PRIMARY KEY,
+                    race_date TEXT NOT NULL,
+                    race_no INTEGER NOT NULL,
+                    distance INTEGER,
+                    median_first_sec REAL,
+                    median_final_400m REAL,
+                    median_last_200m REAL,
+                    entries_json TEXT NOT NULL,
+                    fetched_at TEXT NOT NULL
+                );
+
+                CREATE TABLE IF NOT EXISTS advanced_sync_meta (
+                    key TEXT PRIMARY KEY,
+                    value TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                );
                 """
             )
 
@@ -522,4 +563,150 @@ class Storage:
                 "aus_odds": r["aus_odds"],
             })
         return grouped
+
+    # --------------------------
+    # Advanced HKJC Profiles
+    # --------------------------
+    def get_advanced_profiles(self) -> Dict[str, Dict[str, Any]]:
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT * FROM horse_advanced_profiles ORDER BY updated_at DESC LIMIT 500"
+            ).fetchall()
+        return {r["brand_code"]: dict(r) for r in rows}
+
+    def upsert_horse_profiles_batch(self, rows: List[Dict[str, Any]]) -> None:
+        if not rows:
+            return
+        with self._connect() as conn:
+            conn.executemany(
+                """
+                INSERT INTO horse_advanced_profiles (
+                    brand_code, horse_name_zh, runs_parsed, true_running_style,
+                    avg_early_pos_pct, avg_mid_pos_pct, avg_finish_gain,
+                    recent_running_positions, recent_races_json, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(brand_code) DO UPDATE SET
+                    horse_name_zh = COALESCE(excluded.horse_name_zh, horse_advanced_profiles.horse_name_zh),
+                    runs_parsed = excluded.runs_parsed,
+                    true_running_style = COALESCE(excluded.true_running_style, horse_advanced_profiles.true_running_style),
+                    avg_early_pos_pct = excluded.avg_early_pos_pct,
+                    avg_mid_pos_pct = excluded.avg_mid_pos_pct,
+                    avg_finish_gain = excluded.avg_finish_gain,
+                    recent_running_positions = excluded.recent_running_positions,
+                    recent_races_json = excluded.recent_races_json,
+                    updated_at = excluded.updated_at
+                """,
+                [
+                    (
+                        r["brand_code"], r.get("horse_name_zh"), int(r.get("runs_parsed") or 0),
+                        r.get("true_running_style"), r.get("avg_early_pos_pct"),
+                        r.get("avg_mid_pos_pct"), r.get("avg_finish_gain"),
+                        r.get("recent_running_positions") or "", r.get("recent_races_json") or "[]",
+                        r["updated_at"],
+                    )
+                    for r in rows
+                ],
+            )
+
+    def get_sectional_cache_keys(self) -> set:
+        with self._connect() as conn:
+            rows = conn.execute("SELECT race_key FROM race_sectional_cache").fetchall()
+        return {r["race_key"] for r in rows}
+
+    def get_sectional_cache_entries(self, keys: List[str]) -> Dict[str, Dict[str, Any]]:
+        out: Dict[str, Dict[str, Any]] = {}
+        if not keys:
+            return out
+        with self._connect() as conn:
+            for i in range(0, len(keys), 50):
+                chunk = keys[i : i + 50]
+                ph = ",".join("?" for _ in chunk)
+                rows = conn.execute(
+                    f"SELECT * FROM race_sectional_cache WHERE race_key IN ({ph})", chunk
+                ).fetchall()
+                for r in rows:
+                    out[r["race_key"]] = dict(r)
+        return out
+
+    def upsert_sectional_cache_batch(self, rows: List[Dict[str, Any]]) -> None:
+        if not rows:
+            return
+        with self._connect() as conn:
+            conn.executemany(
+                """
+                INSERT OR REPLACE INTO race_sectional_cache (
+                    race_key, race_date, race_no, distance,
+                    median_first_sec, median_final_400m, median_last_200m,
+                    entries_json, fetched_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                [
+                    (
+                        r["race_key"], r["race_date"], int(r["race_no"]), r.get("distance"),
+                        r.get("median_first_sec"), r.get("median_final_400m"), r.get("median_last_200m"),
+                        r.get("entries_json") or "{}", r["fetched_at"],
+                    )
+                    for r in rows
+                ],
+            )
+
+    def update_horse_sectional_aggregates_batch(self, rows: List[Dict[str, Any]]) -> None:
+        if not rows:
+            return
+        with self._connect() as conn:
+            conn.executemany(
+                """
+                UPDATE horse_advanced_profiles
+                SET avg_early_400m_vs_field = ?,
+                    avg_final_400m_s = ?,
+                    avg_final_400m_vs_field = ?,
+                    avg_last_200m_s = ?,
+                    avg_last_200m_fatigue = ?,
+                    sectional_runs_count = ?
+                WHERE brand_code = ?
+                """,
+                [
+                    (
+                        r.get("avg_early_400m_vs_field"), r.get("avg_final_400m_s"),
+                        r.get("avg_final_400m_vs_field"), r.get("avg_last_200m_s"),
+                        r.get("avg_last_200m_fatigue"), int(r.get("sectional_runs_count") or 0),
+                        r["brand_code"],
+                    )
+                    for r in rows
+                ],
+            )
+
+    def update_horse_barrier_trials_batch(self, rows: List[Dict[str, Any]]) -> None:
+        if not rows:
+            return
+        with self._connect() as conn:
+            conn.executemany(
+                """
+                UPDATE horse_advanced_profiles
+                SET bt_date = ?, bt_pos = ?, bt_time = ?, bt_comment_zh = ?
+                WHERE brand_code = ?
+                """,
+                [
+                    (r.get("bt_date"), r.get("bt_pos"), r.get("bt_time"), r.get("bt_comment_zh"), r["brand_code"])
+                    for r in rows
+                ],
+            )
+
+    def get_sync_meta(self, key: str) -> Optional[str]:
+        with self._connect() as conn:
+            row = conn.execute("SELECT value FROM advanced_sync_meta WHERE key = ?", (key,)).fetchone()
+        return row["value"] if row else None
+
+    def set_sync_meta(self, key: str, value: str) -> None:
+        now = datetime.now(timezone.utc).isoformat()
+        with self._connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO advanced_sync_meta (key, value, updated_at)
+                VALUES (?, ?, ?)
+                ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at
+                """,
+                (key, value, now),
+            )
+
 

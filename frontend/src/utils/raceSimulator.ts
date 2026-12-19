@@ -27,6 +27,12 @@ export interface SimRunnerStat {
   draw: number;
   running_style: string;
   style_group: string;
+  styleSource: 'HKJC_HISTORY' | 'ESTIMATED';
+  recentPositions: string;
+  avgFinal400m: number | null;
+  avgFinal400mVsField: number | null;
+  avgLast200m: number | null;
+  sectionalRuns: number;
   tote_odds: number;
   p_final: number;
   winPct: number;
@@ -48,6 +54,8 @@ export interface RaceSimulationResult {
   runs: number;
   elapsedMs: number;
   seed: number;
+  historyCoverageCount: number;
+  sectionalCoverageCount: number;
   paceWeights: { slow: number; normal: number; fast: number };
   paceTrials: { slow: number; normal: number; fast: number };
   runners: SimRunnerStat[];
@@ -70,6 +78,10 @@ export const SIM_POOL_META: Record<
   FF: { zh: '四連環 ({1,2,3,4})', en: 'First 4 ({1,2,3,4})', ordered: false, size: 4, hasLiveApi: false },
 };
 
+function clamp(v: number, lo: number, hi: number): number {
+  return Math.max(lo, Math.min(hi, v));
+}
+
 function mulberry32(seed: number): () => number {
   let a = seed >>> 0;
   return () => {
@@ -80,16 +92,43 @@ function mulberry32(seed: number): () => number {
   };
 }
 
-function getPaceShifts(styleGroup: string): [number, number, number] {
+function getPaceShifts(r: Runner): [number, number, number] {
+  const ap = r.advanced_profile;
+  if (ap && ap.runs_parsed >= 1 && ap.avg_early_pos_pct !== null) {
+    const earlyIdx = clamp(
+      (0.5 - ap.avg_early_pos_pct) * 1.1 + (ap.avg_early_400m_vs_field ?? 0) * 0.25,
+      -0.85,
+      0.85,
+    );
+    const closeIdx =
+      ap.sectional_runs >= 1
+        ? clamp(
+            (ap.avg_final_400m_vs_field ?? 0) * 0.38 -
+              clamp((ap.avg_last_200m_fatigue ?? 0.55) - 0.55, -0.4, 0.8) * 0.16,
+            -0.7,
+            0.85,
+          )
+        : clamp((ap.avg_finish_gain ?? 0) * 0.05, -0.45, 0.55);
+    const fatPen =
+      ap.sectional_runs >= 1
+        ? Math.max(0, (ap.avg_last_200m_fatigue ?? 0.5) - 0.55) * 0.22
+        : 0;
+    const slowShift = earlyIdx * 0.42 - Math.max(0, closeIdx) * 0.18;
+    const normalShift = closeIdx * 0.08;
+    const fastShift = -earlyIdx * 0.36 + closeIdx * 0.48 - fatPen;
+    return [slowShift, normalShift, fastShift];
+  }
+
+  const styleGroup = r.style_group;
   if (styleGroup === 'Lead') return [0.26, 0.0, -0.28];
   if (styleGroup === 'Stalk') return [0.10, 0.04, -0.08];
   if (styleGroup === 'Mid') return [-0.06, 0.0, 0.08];
-  // Closer
   return [-0.24, 0.0, 0.26];
 }
 
 function computeRunnerSigma(r: Runner, race: RaceData): number {
   let s = 0.08;
+  const ap = r.advanced_profile;
   if (!r.has_prior_speed_figure || r.hk_starts === 0) {
     s += 0.28;
   } else if (r.hk_starts <= 2) {
@@ -104,7 +143,10 @@ function computeRunnerSigma(r: Runner, race: RaceData): number {
   if (race.class.includes('Class 5') || race.class_zh.includes('第五班')) {
     s += 0.06;
   }
-  return s;
+  if (ap && ap.sectional_runs >= 2) {
+    s -= 0.03;
+  }
+  return Math.max(0.06, s);
 }
 
 function computePaceWeights(
@@ -119,11 +161,26 @@ function computePaceWeights(
   if (paceMode === 'normal') return { slow: 0.15, normal: 0.70, fast: 0.15 };
   if (paceMode === 'fast') return { slow: 0.06, normal: 0.22, fast: 0.72 };
 
+  const histRunners = runners.filter(
+    (r) => r.advanced_profile && r.advanced_profile.runs_parsed >= 1 && r.advanced_profile.avg_early_pos_pct !== null,
+  );
   let frontCnt = 0;
-  for (let i = 0; i < runners.length; i++) {
-    const grp = runners[i].style_group;
-    if (grp === 'Lead') frontCnt += 1;
-    else if (grp === 'Stalk') frontCnt += 0.5;
+  if (histRunners.length >= Math.max(3, Math.ceil(runners.length * 0.5))) {
+    for (let i = 0; i < runners.length; i++) {
+      const ap = runners[i].advanced_profile;
+      if (ap && ap.avg_early_pos_pct !== null) {
+        if (ap.avg_early_pos_pct <= 0.18) frontCnt += 1;
+        else if (ap.avg_early_pos_pct <= 0.30) frontCnt += 0.6;
+      } else if (runners[i].style_group === 'Lead') {
+        frontCnt += 0.8;
+      }
+    }
+  } else {
+    for (let i = 0; i < runners.length; i++) {
+      const grp = runners[i].style_group;
+      if (grp === 'Lead') frontCnt += 1;
+      else if (grp === 'Stalk') frontCnt += 0.5;
+    }
   }
   if (frontCnt <= 2.2) return { slow: 0.44, normal: 0.42, fast: 0.14 };
   if (frontCnt >= 4.2) return { slow: 0.14, normal: 0.42, fast: 0.44 };
@@ -198,17 +255,22 @@ export function runRaceSimulation(race: RaceData, config: SimConfig): RaceSimula
   const drawDenom = Math.max(M - 1, 1);
   const thetaRail = race.intraday_bias?.theta_rail ?? 0;
 
+  let historyCoverageCount = 0;
+  let sectionalCoverageCount = 0;
+
   for (let i = 0; i < M; i++) {
     const r = runners[i];
     horseNos[i] = r.horse_no;
     baseLog[i] = Math.log(Math.max(r.p_final, 1e-5));
-    const shifts = getPaceShifts(r.style_group);
+    const shifts = getPaceShifts(r);
     paceShift[i] = shifts[0];
     paceShift[M + i] = shifts[1];
     paceShift[2 * M + i] = shifts[2];
     const normDraw = (r.draw - 1) / drawDenom;
     railCoef[i] = (0.5 - normDraw) * railScale;
     sigma[i] = computeRunnerSigma(r, race);
+    if (r.advanced_profile && r.advanced_profile.runs_parsed > 0) historyCoverageCount++;
+    if (r.advanced_profile && r.advanced_profile.sectional_runs > 0) sectionalCoverageCount++;
   }
 
   const winCount = new Int32Array(M);
@@ -381,7 +443,6 @@ export function runRaceSimulation(race: RaceData, config: SimConfig): RaceSimula
     }
   }
 
-  // Matrix lookup map for live QIN / FCT odds and EV
   const mx = race.exotic_matrix;
   const mxIdxByNo = new Map<number, number>();
   for (let i = 0; i < mx.horse_nos.length; i++) {
@@ -454,6 +515,7 @@ export function runRaceSimulation(race: RaceData, config: SimConfig): RaceSimula
   const runnerStats: SimRunnerStat[] = [];
   for (let i = 0; i < M; i++) {
     const r = runners[i];
+    const ap = r.advanced_profile;
     const w = winCount[i];
     const s2 = secCount[i];
     const s3 = thdCount[i];
@@ -479,6 +541,12 @@ export function runRaceSimulation(race: RaceData, config: SimConfig): RaceSimula
       draw: r.draw,
       running_style: r.running_style,
       style_group: r.style_group,
+      styleSource: r.style_source === 'HKJC_HISTORY' ? 'HKJC_HISTORY' : 'ESTIMATED',
+      recentPositions: ap?.recent_running_positions || '',
+      avgFinal400m: ap?.avg_final_400m_s ?? null,
+      avgFinal400mVsField: ap?.avg_final_400m_vs_field ?? null,
+      avgLast200m: ap?.avg_last_200m_s ?? null,
+      sectionalRuns: ap?.sectional_runs ?? 0,
       tote_odds: r.tote_odds,
       p_final: r.p_final,
       winPct: w / runs,
@@ -517,6 +585,8 @@ export function runRaceSimulation(race: RaceData, config: SimConfig): RaceSimula
     runs,
     elapsedMs: Math.max(1, Math.round(t1 - t0)),
     seed,
+    historyCoverageCount,
+    sectionalCoverageCount,
     paceWeights,
     paceTrials: { slow: slowTrials, normal: normTrials, fast: fastTrials },
     runners: runnerStats,

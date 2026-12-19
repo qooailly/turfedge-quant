@@ -641,6 +641,42 @@ export const RaceOverview: React.FC<RaceOverviewProps> = ({
                   {' — '}
                   {t(lang, activeRunner.stewards_extract_zh, activeRunner.stewards_extract_en)}
                 </p>
+                {activeRunner.advanced_profile && activeRunner.advanced_profile.runs_parsed > 0 && (
+                  <div className="bt-box">
+                    <div className="bt-box-row">
+                      <span className="sim-src-pill">{t(lang, 'HKJC 實測', 'HKJC Live')}</span>
+                      <span className="mono" style={{ fontSize: 11 }}>
+                        {t(lang, '沿途走位', 'Run Pos')}: <strong>{activeRunner.advanced_profile.recent_running_positions || '—'}</strong>
+                      </span>
+                    </div>
+                    {activeRunner.advanced_profile.avg_final_400m_s != null && (
+                      <div className="mono" style={{ fontSize: 11, marginTop: 4 }}>
+                        {t(lang, '均末段 400m', 'Avg F400m')}:{' '}
+                        <strong>{activeRunner.advanced_profile.avg_final_400m_s.toFixed(2)}s</strong>
+                        {activeRunner.advanced_profile.avg_final_400m_vs_field != null && (
+                          <span
+                            className={activeRunner.advanced_profile.avg_final_400m_vs_field >= 0 ? 'text-emerald' : 'text-coral'}
+                            style={{ marginLeft: 6 }}
+                          >
+                            ({t(lang, 'vs同場', 'vs field')}{' '}
+                            {activeRunner.advanced_profile.avg_final_400m_vs_field >= 0 ? '+' : ''}
+                            {activeRunner.advanced_profile.avg_final_400m_vs_field.toFixed(2)}s)
+                          </span>
+                        )}
+                      </div>
+                    )}
+                    {activeRunner.advanced_profile.bt_comment_zh && (
+                      <div style={{ fontSize: 11, marginTop: 4, color: 'var(--text-primary)' }}>
+                        <span className="tag tag-amber" style={{ marginRight: 5 }}>
+                          {t(lang, '試閘評述', 'Trial')}
+                        </span>
+                        {activeRunner.advanced_profile.bt_date ? `[${activeRunner.advanced_profile.bt_date}] ` : ''}
+                        {activeRunner.advanced_profile.bt_pos ? `${activeRunner.advanced_profile.bt_pos} · ` : ''}
+                        {activeRunner.advanced_profile.bt_comment_zh}
+                      </div>
+                    )}
+                  </div>
+                )}
                 <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginTop: 6 }}>
                   {activeRunner.gear && activeRunner.gear !== '—' && (
                     <span className="tag tag-sky">

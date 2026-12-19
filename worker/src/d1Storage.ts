@@ -342,3 +342,259 @@ export async function getMeetingSnapshots(
   }
   return out;
 }
+
+export interface HorseAdvancedRow {
+  brand_code: string;
+  horse_name_zh: string | null;
+  runs_parsed: number;
+  true_running_style: string | null;
+  avg_early_pos_pct: number | null;
+  avg_mid_pos_pct: number | null;
+  avg_finish_gain: number | null;
+  recent_running_positions: string | null;
+  avg_early_400m_vs_field: number | null;
+  avg_final_400m_s: number | null;
+  avg_final_400m_vs_field: number | null;
+  avg_last_200m_s: number | null;
+  avg_last_200m_fatigue: number | null;
+  sectional_runs_count: number;
+  bt_date: string | null;
+  bt_pos: string | null;
+  bt_time: string | null;
+  bt_comment_zh: string | null;
+  recent_races_json: string | null;
+  updated_at: string;
+}
+
+export interface SectionalCacheRow {
+  race_key: string;
+  race_date: string;
+  race_no: number;
+  distance: number | null;
+  median_first_sec: number | null;
+  median_final_400m: number | null;
+  median_last_200m: number | null;
+  entries_json: string;
+  fetched_at: string;
+}
+
+export async function getAdvancedProfiles(
+  db: D1Database,
+): Promise<Record<string, HorseAdvancedRow>> {
+  try {
+    const { results } = await db
+      .prepare("SELECT * FROM horse_advanced_profiles ORDER BY updated_at DESC LIMIT 500")
+      .all<HorseAdvancedRow>();
+    const out: Record<string, HorseAdvancedRow> = {};
+    for (const r of results || []) {
+      out[r.brand_code] = r;
+    }
+    return out;
+  } catch {
+    return {};
+  }
+}
+
+export async function upsertHorseProfilesBatch(
+  db: D1Database,
+  rows: Array<{
+    brand_code: string;
+    horse_name_zh: string | null;
+    runs_parsed: number;
+    true_running_style: string | null;
+    avg_early_pos_pct: number | null;
+    avg_mid_pos_pct: number | null;
+    avg_finish_gain: number | null;
+    recent_running_positions: string;
+    recent_races_json: string;
+    updated_at: string;
+  }>,
+): Promise<void> {
+  if (!rows.length) return;
+  const stmts = rows.map((r) =>
+    db
+      .prepare(
+        `INSERT INTO horse_advanced_profiles (
+           brand_code, horse_name_zh, runs_parsed, true_running_style,
+           avg_early_pos_pct, avg_mid_pos_pct, avg_finish_gain,
+           recent_running_positions, recent_races_json, updated_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(brand_code) DO UPDATE SET
+           horse_name_zh = COALESCE(excluded.horse_name_zh, horse_advanced_profiles.horse_name_zh),
+           runs_parsed = excluded.runs_parsed,
+           true_running_style = COALESCE(excluded.true_running_style, horse_advanced_profiles.true_running_style),
+           avg_early_pos_pct = excluded.avg_early_pos_pct,
+           avg_mid_pos_pct = excluded.avg_mid_pos_pct,
+           avg_finish_gain = excluded.avg_finish_gain,
+           recent_running_positions = excluded.recent_running_positions,
+           recent_races_json = excluded.recent_races_json,
+           updated_at = excluded.updated_at`,
+      )
+      .bind(
+        r.brand_code,
+        r.horse_name_zh,
+        r.runs_parsed,
+        r.true_running_style,
+        r.avg_early_pos_pct,
+        r.avg_mid_pos_pct,
+        r.avg_finish_gain,
+        r.recent_running_positions,
+        r.recent_races_json,
+        r.updated_at,
+      ),
+  );
+  for (let i = 0; i < stmts.length; i += 40) {
+    await db.batch(stmts.slice(i, i + 40));
+  }
+}
+
+export async function getSectionalCacheKeys(db: D1Database): Promise<Set<string>> {
+  try {
+    const { results } = await db
+      .prepare("SELECT race_key FROM race_sectional_cache")
+      .all<{ race_key: string }>();
+    return new Set((results || []).map((r) => r.race_key));
+  } catch {
+    return new Set();
+  }
+}
+
+export async function getSectionalCacheEntries(
+  db: D1Database,
+  keys: string[],
+): Promise<Record<string, SectionalCacheRow>> {
+  const out: Record<string, SectionalCacheRow> = {};
+  if (!keys.length) return out;
+  for (let i = 0; i < keys.length; i += 50) {
+    const chunk = keys.slice(i, i + 50);
+    const placeholders = chunk.map(() => "?").join(",");
+    const { results } = await db
+      .prepare(`SELECT * FROM race_sectional_cache WHERE race_key IN (${placeholders})`)
+      .bind(...chunk)
+      .all<SectionalCacheRow>();
+    for (const r of results || []) {
+      out[r.race_key] = r;
+    }
+  }
+  return out;
+}
+
+export async function upsertSectionalCacheBatch(
+  db: D1Database,
+  rows: SectionalCacheRow[],
+): Promise<void> {
+  if (!rows.length) return;
+  const stmts = rows.map((r) =>
+    db
+      .prepare(
+        `INSERT OR REPLACE INTO race_sectional_cache (
+           race_key, race_date, race_no, distance,
+           median_first_sec, median_final_400m, median_last_200m,
+           entries_json, fetched_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .bind(
+        r.race_key,
+        r.race_date,
+        r.race_no,
+        r.distance,
+        r.median_first_sec,
+        r.median_final_400m,
+        r.median_last_200m,
+        r.entries_json,
+        r.fetched_at,
+      ),
+  );
+  for (let i = 0; i < stmts.length; i += 30) {
+    await db.batch(stmts.slice(i, i + 30));
+  }
+}
+
+export async function updateHorseSectionalAggregatesBatch(
+  db: D1Database,
+  rows: Array<{
+    brand_code: string;
+    avg_early_400m_vs_field: number | null;
+    avg_final_400m_s: number | null;
+    avg_final_400m_vs_field: number | null;
+    avg_last_200m_s: number | null;
+    avg_last_200m_fatigue: number | null;
+    sectional_runs_count: number;
+  }>,
+): Promise<void> {
+  if (!rows.length) return;
+  const stmts = rows.map((r) =>
+    db
+      .prepare(
+        `UPDATE horse_advanced_profiles
+         SET avg_early_400m_vs_field = ?,
+             avg_final_400m_s = ?,
+             avg_final_400m_vs_field = ?,
+             avg_last_200m_s = ?,
+             avg_last_200m_fatigue = ?,
+             sectional_runs_count = ?
+         WHERE brand_code = ?`,
+      )
+      .bind(
+        r.avg_early_400m_vs_field,
+        r.avg_final_400m_s,
+        r.avg_final_400m_vs_field,
+        r.avg_last_200m_s,
+        r.avg_last_200m_fatigue,
+        r.sectional_runs_count,
+        r.brand_code,
+      ),
+  );
+  for (let i = 0; i < stmts.length; i += 50) {
+    await db.batch(stmts.slice(i, i + 50));
+  }
+}
+
+export async function updateHorseBarrierTrialsBatch(
+  db: D1Database,
+  rows: Array<{
+    brand_code: string;
+    bt_date: string | null;
+    bt_pos: string | null;
+    bt_time: string | null;
+    bt_comment_zh: string | null;
+  }>,
+): Promise<void> {
+  if (!rows.length) return;
+  const stmts = rows.map((r) =>
+    db
+      .prepare(
+        `UPDATE horse_advanced_profiles
+         SET bt_date = ?, bt_pos = ?, bt_time = ?, bt_comment_zh = ?
+         WHERE brand_code = ?`,
+      )
+      .bind(r.bt_date, r.bt_pos, r.bt_time, r.bt_comment_zh, r.brand_code),
+  );
+  for (let i = 0; i < stmts.length; i += 50) {
+    await db.batch(stmts.slice(i, i + 50));
+  }
+}
+
+export async function getSyncMeta(db: D1Database, key: string): Promise<string | null> {
+  try {
+    const row = await db
+      .prepare("SELECT value FROM advanced_sync_meta WHERE key = ?")
+      .bind(key)
+      .first<{ value: string }>();
+    return row?.value ?? null;
+  } catch {
+    return null;
+  }
+}
+
+export async function setSyncMeta(db: D1Database, key: string, value: string): Promise<void> {
+  const now = new Date().toISOString();
+  await db
+    .prepare(
+      `INSERT INTO advanced_sync_meta (key, value, updated_at)
+       VALUES (?, ?, ?)
+       ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`,
+    )
+    .bind(key, value, now)
+    .run();
+}

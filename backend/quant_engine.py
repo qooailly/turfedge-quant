@@ -194,8 +194,20 @@ def score_stage1(
         style = r.get("running_style", "PCK")
         style_grp = STYLE_GROUPS.get(style, "Mid")
 
-        # 1. Base form vs class par
-        base_form = round(float(r.get("base_form_vs_par", 0.0)), 2)
+        # 1. Base form vs class par (+ calibrated real HKJC 400m/200m sectional bonus)
+        base_form_raw = float(r.get("base_form_vs_par", 0.0))
+        speed_fig_out = r.get("speed_figure_s2_peak3")
+        has_prior_sf_out = bool(r.get("has_prior_speed_figure"))
+        ap = r.get("advanced_profile")
+        if ap and int(ap.get("sectional_runs") or 0) >= 1:
+            f400_vs = float(ap.get("avg_final_400m_vs_field") or 0.0)
+            e400_vs = float(ap.get("avg_early_400m_vs_field") or 0.0)
+            fat = float(ap.get("avg_last_200m_fatigue") if ap.get("avg_last_200m_fatigue") is not None else 0.55)
+            sec_adj = max(-3.2, min(3.8, f400_vs * 2.2 + e400_vs * 0.85 - max(-0.5, min(0.8, fat - 0.55)) * 1.0))
+            base_form_raw += sec_adj
+            speed_fig_out = round(50.0 + sec_adj * 6.5, 1)
+            has_prior_sf_out = True
+        base_form = round(base_form_raw, 2)
 
         # 2. Lifecycle, recency, weight delta, vet penalty
         vet = r.get("vet_summary") or {}
@@ -241,6 +253,8 @@ def score_stage1(
         ih_values.append(ih_index_v1)
 
         out = dict(r)
+        out["has_prior_speed_figure"] = has_prior_sf_out
+        out["speed_figure_s2_peak3"] = speed_fig_out
         out["stage1_components"] = stage1_components
         out["orthogonal_residuals"] = {
             "resid_dist": resid_dist,
@@ -1065,6 +1079,21 @@ def evaluate_meeting(
             "pools": _compute_pool_stats(p_final_vec, stern_final, matrices, b_idx, [x[0] for x in leg_scored]),
         }
 
+        hist_count = sum(1 for r in stage2_runners if r.get("style_source") == "HKJC_HISTORY")
+        if hist_count >= max(3, (len(stage2_runners) + 1) // 2):
+            front_cnt = sum(
+                1.0 if r.get("style_group") == "Lead" else (0.5 if r.get("style_group") == "Stalk" else 0.0)
+                for r in stage2_runners
+            )
+            if front_cnt <= 2.2:
+                pace_en, pace_zh = "Measured Pace: Slow (Few Leaders)", "實測步速：慢步速（前領稀少）"
+            elif front_cnt >= 4.2:
+                pace_en, pace_zh = "Measured Pace: Fast (Hot Early Speed)", "實測步速：偏快步速（前段競爭烈）"
+            else:
+                pace_en, pace_zh = "Measured Pace: Normal", "實測步速：正常步速"
+        else:
+            pace_en, pace_zh = raw_race["pace_regime"], raw_race["pace_regime_zh"]
+
         evaluated_races.append({
             "race_no": race_no,
             "race_name": raw_race["race_name"],
@@ -1083,8 +1112,8 @@ def evaluate_meeting(
             "penetrometer": raw_race["penetrometer"],
             "clegg_hammer": raw_race["clegg_hammer"],
             "wind_kph": raw_race["wind_kph"],
-            "pace_regime": raw_race["pace_regime"],
-            "pace_regime_zh": raw_race["pace_regime_zh"],
+            "pace_regime": pace_en,
+            "pace_regime_zh": pace_zh,
             "straight_m": raw_race["straight_m"],
             "track_width_m": raw_race["track_width_m"],
             "pool_investments": raw_race.get("pool_investments") or {},
@@ -1296,12 +1325,13 @@ def evaluate_meeting(
     std_flexi = max(100, std_combos * 2)
 
     return {
-        "engine_version": "TurfEdge Quant v2.3 (Live HKJC + Dynamic Benter + Multi-Pool Deployment)",
+        "engine_version": "TurfEdge Quant v3.0 (HKJC Sectionals + Running Pos + Cron D1)",
         "data_mode": raw_meeting.get("data_mode", "OFFLINE_SEED"),
         "meeting_date": raw_meeting["meeting_date"],
         "venue": raw_meeting["venue"],
         "venue_zh": raw_meeting["venue_zh"],
         "rail_summary": raw_meeting["rail_summary"],
+        "advanced_coverage": raw_meeting.get("advanced_coverage"),
         "telemetry": raw_meeting["telemetry"],
         "config": {
             "mode": mode,

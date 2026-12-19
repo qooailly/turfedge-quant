@@ -548,8 +548,25 @@ export function evaluateMeeting(
       const livePaceAdj = bias.theta_pace * paceSign * 2.8;
       const spatialAdj = roundTo(staticSpatial + liveRailAdj + livePaceAdj, 2);
 
+      let baseFormRaw = r.base_form_vs_par;
+      let speedFigOut = r.speed_figure_s2_peak3;
+      let hasPriorSfOut = r.has_prior_speed_figure;
+      const ap = r.advanced_profile;
+      if (ap && ap.sectional_runs >= 1) {
+        const secAdj = clamp(
+          (ap.avg_final_400m_vs_field ?? 0) * 2.2 +
+            (ap.avg_early_400m_vs_field ?? 0) * 0.85 -
+            clamp((ap.avg_last_200m_fatigue ?? 0.55) - 0.55, -0.5, 0.8) * 1.0,
+          -3.2,
+          3.8,
+        );
+        baseFormRaw += secAdj;
+        speedFigOut = roundTo(50 + secAdj * 6.5, 1);
+        hasPriorSfOut = true;
+      }
+
       const s1 = {
-        base_form_vs_par: roundTo(r.base_form_vs_par, 2),
+        base_form_vs_par: roundTo(baseFormRaw, 2),
         lifecycle_conditioning: lifecycle,
         discrete_v1_triggers: roundTo(r.discrete_triggers_pts, 2),
         orthogonal_residuals_net: orthNet,
@@ -572,6 +589,8 @@ export function evaluateMeeting(
 
       return {
         ...r,
+        has_prior_speed_figure: hasPriorSfOut,
+        speed_figure_s2_peak3: speedFigOut,
         style_group: grp,
         stage1_components: s1,
         orthogonal_residuals: {
@@ -1006,8 +1025,35 @@ export function evaluateMeeting(
       penetrometer: rawRace.penetrometer,
       clegg_hammer: rawRace.clegg_hammer,
       wind_kph: rawRace.wind_kph,
-      pace_regime: rawRace.pace_regime,
-      pace_regime_zh: rawRace.pace_regime_zh,
+      ...(() => {
+        const histCount = stage1.filter((r) => r.style_source === "HKJC_HISTORY").length;
+        if (histCount >= Math.max(3, Math.ceil(stage1.length * 0.5))) {
+          const frontCnt = stage1.reduce(
+            (acc, r) => acc + (r.style_group === "Lead" ? 1 : r.style_group === "Stalk" ? 0.5 : 0),
+            0,
+          );
+          if (frontCnt <= 2.2) {
+            return {
+              pace_regime: "Measured Pace: Slow (Few Leaders)",
+              pace_regime_zh: "實測步速：慢步速（前領稀少）",
+            };
+          }
+          if (frontCnt >= 4.2) {
+            return {
+              pace_regime: "Measured Pace: Fast (Hot Early Speed)",
+              pace_regime_zh: "實測步速：偏快步速（前段競爭烈）",
+            };
+          }
+          return {
+            pace_regime: "Measured Pace: Normal",
+            pace_regime_zh: "實測步速：正常步速",
+          };
+        }
+        return {
+          pace_regime: rawRace.pace_regime,
+          pace_regime_zh: rawRace.pace_regime_zh,
+        };
+      })(),
       straight_m: rawRace.straight_m,
       track_width_m: rawRace.track_width_m,
       pool_investments: rawRace.pool_investments ?? {},
@@ -1434,12 +1480,13 @@ export function evaluateMeeting(
     .slice(0, 10);
 
   return {
-    engine_version: "TurfEdge Quant v2.3 (Cloudflare Edge + Live HKJC + Multi-Pool Deployment)",
+    engine_version: "TurfEdge Quant v3.0 (HKJC Sectionals + Running Pos + Cron D1)",
     data_mode: rawMeeting.data_mode,
     meeting_date: rawMeeting.meeting_date,
     venue: rawMeeting.venue,
     venue_zh: rawMeeting.venue_zh,
     rail_summary: rawMeeting.rail_summary,
+    advanced_coverage: rawMeeting.advanced_coverage,
     telemetry: rawMeeting.telemetry,
     config,
     meeting_summary: {

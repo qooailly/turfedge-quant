@@ -24,6 +24,32 @@ export interface SnapshotPoint {
   aus_odds: number | null;
 }
 
+export interface AdvancedProfile {
+  data_source: 'HKJC_SECTIONAL' | 'HKJC_HISTORY' | 'ESTIMATED';
+  runs_parsed: number;
+  sectional_runs: number;
+  avg_early_pos_pct: number | null;
+  avg_mid_pos_pct: number | null;
+  avg_finish_gain: number | null;
+  recent_running_positions: string;
+  avg_early_400m_vs_field: number | null;
+  avg_final_400m_s: number | null;
+  avg_final_400m_vs_field: number | null;
+  avg_last_200m_s: number | null;
+  avg_last_200m_fatigue: number | null;
+  bt_date: string | null;
+  bt_pos: string | null;
+  bt_time: string | null;
+  bt_comment_zh: string | null;
+}
+
+export interface AdvancedCoverage {
+  total_runners: number;
+  history_parsed: number;
+  sectional_synced: number;
+  barrier_trials_matched: number;
+}
+
 export interface Runner {
   horse_no: number;
   horse_name: string;
@@ -42,6 +68,8 @@ export interface Runner {
   official_rating: number;
   running_style: string;
   style_group: string;
+  style_source?: 'HKJC_HISTORY' | 'ESTIMATED';
+  advanced_profile?: AdvancedProfile;
   has_prior_speed_figure: boolean;
   speed_figure_s2_peak3: number | null;
   stage1_components: {
@@ -402,6 +430,7 @@ export interface MeetingResponse {
   venue: string;
   venue_zh: string;
   rail_summary: string;
+  advanced_coverage?: AdvancedCoverage;
   telemetry: {
     going: string;
     going_zh: string;

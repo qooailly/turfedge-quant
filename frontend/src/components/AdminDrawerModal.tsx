@@ -10,6 +10,7 @@ interface AdminDrawerModalProps {
   onClose: () => void;
   onSyncLive: () => Promise<void>;
   onSyncFull: () => Promise<void>;
+  onSyncAdvanced?: () => Promise<void>;
   onUploadCsv: (file: File) => Promise<void>;
 }
 
@@ -20,6 +21,7 @@ export const AdminDrawerModal: React.FC<AdminDrawerModalProps> = ({
   onClose,
   onSyncLive,
   onSyncFull,
+  onSyncAdvanced,
   onUploadCsv,
 }) => {
   const fileRef = useRef<HTMLInputElement | null>(null);
@@ -110,6 +112,18 @@ export const AdminDrawerModal: React.FC<AdminDrawerModalProps> = ({
               <span>{t(lang, '重載全場賽事', 'Full Card Reset')}</span>
             </button>
           </div>
+          {onSyncAdvanced && (
+            <button
+              id="sync-advanced-btn"
+              type="button"
+              className="btn"
+              disabled={busy}
+              onClick={() => run(onSyncAdvanced)}
+            >
+              <RefreshCw size={13} className={busy ? 'spin' : ''} />
+              <span>{t(lang, '同步進階走位／400m分段（分批寫入 D1）', 'Sync Advanced Running Pos & 400m Sectionals')}</span>
+            </button>
+          )}
 
           <div style={{ borderTop: '1px solid var(--border-subtle)', paddingTop: 12 }}>
             <div style={{ fontSize: 12, fontWeight: 700, marginBottom: 4 }}>

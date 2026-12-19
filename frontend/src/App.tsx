@@ -3,6 +3,7 @@ import { Loader2 } from 'lucide-react';
 import {
   fetchLedger,
   fetchMeeting,
+  postAdminSyncAdvanced,
   postAdminSyncFull,
   postAdminSyncLive,
   postLockT2m,
@@ -178,6 +179,32 @@ export const App: React.FC = () => {
     }
     await loadMeeting(params);
     showToast(t(lang, `全場賽事已重置 (v${res.version})`, `Full card reloaded (v${res.version})`), 'ok');
+  };
+
+  const handleSyncAdvanced = async () => {
+    const res = await postAdminSyncAdvanced(adminToken);
+    if (!res.ok) {
+      showToast(
+        res.status === 401
+          ? t(lang, '需要 Admin Token 才可同步進階數據 (HTTP 401)', 'Admin Token required (HTTP 401)')
+          : res.detail || `HTTP ${res.status}`,
+        'warn',
+      );
+      if (res.status === 401) setAdminOpen(true);
+      return;
+    }
+    await loadMeeting(params);
+    const cov = res.coverage;
+    showToast(
+      cov
+        ? t(
+            lang,
+            `進階同步 (${res.phase})：走位 ${cov.history_parsed}/${cov.total_runners} · 分段 ${cov.sectional_synced}/${cov.total_runners} · 試閘 ${cov.barrier_trials_matched}`,
+            `Advanced sync (${res.phase}): Pos ${cov.history_parsed}/${cov.total_runners} · Sec ${cov.sectional_synced}/${cov.total_runners} · BT ${cov.barrier_trials_matched}`,
+          )
+        : t(lang, `進階同步批次完成 (${res.phase})`, `Advanced sync done (${res.phase})`),
+      'ok',
+    );
   };
 
   const handleUploadCsv = async (file: File) => {
@@ -451,6 +478,7 @@ export const App: React.FC = () => {
           onClose={() => setAdminOpen(false)}
           onSyncLive={handleSyncLive}
           onSyncFull={handleSyncFull}
+          onSyncAdvanced={handleSyncAdvanced}
           onUploadCsv={handleUploadCsv}
         />
       )}

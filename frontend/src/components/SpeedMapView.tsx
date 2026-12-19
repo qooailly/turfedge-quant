@@ -179,11 +179,11 @@ export const SpeedMapView: React.FC<SpeedMapViewProps> = ({
         </div>
       </section>
 
-      {/* Final 200m Closing & Bias Impact Table */}
+      {/* Final 200m / 400m Closing & Bias Impact Table */}
       <section className="panel">
         <div className="panel-header">
           <h2 className="panel-title">
-            {t(lang, '末段 200m 衝刺與偏差調整明細', 'Final 200m Split & Live Bias Impact')}
+            {t(lang, '沿途走位、末段 400m/200m 分段與偏差調整明細', 'Running Positions, 400m/200m Sectionals & Live Bias')}
           </h2>
         </div>
         <div className="table-scroll">
@@ -192,7 +192,9 @@ export const SpeedMapView: React.FC<SpeedMapViewProps> = ({
               <tr>
                 <th className="sticky-col">{t(lang, '馬匹', 'Runner')}</th>
                 <th className="num-col">{t(lang, '檔位', 'Draw')}</th>
-                <th>{t(lang, '跑法', 'Style')}</th>
+                <th>{t(lang, '跑法 / 來源', 'Style / Src')}</th>
+                <th>{t(lang, '實測沿途走位', 'Running Pos')}</th>
+                <th className="num-col">{t(lang, '末段 400m', 'Final 400m')}</th>
                 <th className="num-col">{t(lang, '末段 200m', 'L200m')}</th>
                 <th className="num-col">{t(lang, '靜態幾何', 'Static')}</th>
                 <th className="num-col">{t(lang, '內外欄調整', 'Live Rail')}</th>
@@ -204,33 +206,57 @@ export const SpeedMapView: React.FC<SpeedMapViewProps> = ({
             <tbody>
               {[...race.runners]
                 .sort((a, b) => a.last_200m_split - b.last_200m_split)
-                .map((r) => (
-                  <tr key={r.horse_no}>
-                    <td className="sticky-col">
-                      <span className="mono" style={{ fontWeight: 700, marginRight: 6 }}>#{r.horse_no}</span>
-                      <strong>{t(lang, r.horse_name_zh, r.horse_name)}</strong>
-                    </td>
-                    <td className="num-col">{r.draw}</td>
-                    <td>
-                      <span className="tag tag-muted">{STYLE_LABELS[r.running_style]?.[lang] ?? r.running_style}</span>
-                    </td>
-                    <td className="num-col">{r.last_200m_split.toFixed(2)}s</td>
-                    <td className="num-col text-secondary">
-                      {r.intraday_adj_breakdown.static_spatial >= 0 ? '+' : ''}
-                      {r.intraday_adj_breakdown.static_spatial.toFixed(2)}
-                    </td>
-                    <td className={`num-col ${r.intraday_adj_breakdown.live_rail_adj > 0 ? 'text-emerald' : r.intraday_adj_breakdown.live_rail_adj < 0 ? 'text-coral' : 'text-muted'}`}>
-                      {r.intraday_adj_breakdown.live_rail_adj >= 0 ? '+' : ''}
-                      {r.intraday_adj_breakdown.live_rail_adj.toFixed(2)}
-                    </td>
-                    <td className={`num-col ${r.intraday_adj_breakdown.live_pace_adj > 0 ? 'text-emerald' : r.intraday_adj_breakdown.live_pace_adj < 0 ? 'text-coral' : 'text-muted'}`}>
-                      {r.intraday_adj_breakdown.live_pace_adj >= 0 ? '+' : ''}
-                      {r.intraday_adj_breakdown.live_pace_adj.toFixed(2)}
-                    </td>
-                    <td className="num-col text-sky">{fmtPct(r.p_model)}</td>
-                    <td className="num-col" style={{ fontWeight: 700 }}>{fmtPct(r.p_final)}</td>
-                  </tr>
-                ))}
+                .map((r) => {
+                  const ap = r.advanced_profile;
+                  const vs = ap?.avg_final_400m_vs_field;
+                  return (
+                    <tr key={r.horse_no}>
+                      <td className="sticky-col">
+                        <span className="mono" style={{ fontWeight: 700, marginRight: 6 }}>#{r.horse_no}</span>
+                        <strong>{t(lang, r.horse_name_zh, r.horse_name)}</strong>
+                      </td>
+                      <td className="num-col">{r.draw}</td>
+                      <td>
+                        <span className="tag tag-muted">{STYLE_LABELS[r.running_style]?.[lang] ?? r.running_style}</span>{' '}
+                        {r.style_source === 'HKJC_HISTORY' && (
+                          <span className="sim-src-pill">{t(lang, '實測', 'Real')}</span>
+                        )}
+                      </td>
+                      <td className="mono text-secondary" style={{ fontSize: 11, whiteSpace: 'nowrap' }}>
+                        {ap?.recent_running_positions || '—'}
+                      </td>
+                      <td className="num-col mono" style={{ whiteSpace: 'nowrap' }}>
+                        {ap?.avg_final_400m_s != null ? (
+                          <>
+                            <span>{ap.avg_final_400m_s.toFixed(2)}s</span>
+                            {vs != null && (
+                              <span className={vs >= 0 ? 'text-emerald' : 'text-coral'} style={{ marginLeft: 4, fontSize: 10.5 }}>
+                                {vs >= 0 ? `+${vs.toFixed(2)}` : vs.toFixed(2)}
+                              </span>
+                            )}
+                          </>
+                        ) : (
+                          '—'
+                        )}
+                      </td>
+                      <td className="num-col">{r.last_200m_split > 0 ? `${r.last_200m_split.toFixed(2)}s` : '—'}</td>
+                      <td className="num-col text-secondary">
+                        {r.intraday_adj_breakdown.static_spatial >= 0 ? '+' : ''}
+                        {r.intraday_adj_breakdown.static_spatial.toFixed(2)}
+                      </td>
+                      <td className={`num-col ${r.intraday_adj_breakdown.live_rail_adj > 0 ? 'text-emerald' : r.intraday_adj_breakdown.live_rail_adj < 0 ? 'text-coral' : 'text-muted'}`}>
+                        {r.intraday_adj_breakdown.live_rail_adj >= 0 ? '+' : ''}
+                        {r.intraday_adj_breakdown.live_rail_adj.toFixed(2)}
+                      </td>
+                      <td className={`num-col ${r.intraday_adj_breakdown.live_pace_adj > 0 ? 'text-emerald' : r.intraday_adj_breakdown.live_pace_adj < 0 ? 'text-coral' : 'text-muted'}`}>
+                        {r.intraday_adj_breakdown.live_pace_adj >= 0 ? '+' : ''}
+                        {r.intraday_adj_breakdown.live_pace_adj.toFixed(2)}
+                      </td>
+                      <td className="num-col text-sky">{fmtPct(r.p_model)}</td>
+                      <td className="num-col" style={{ fontWeight: 700 }}>{fmtPct(r.p_final)}</td>
+                    </tr>
+                  );
+                })}
             </tbody>
           </table>
         </div>

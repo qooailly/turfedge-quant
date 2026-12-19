@@ -29,6 +29,7 @@ from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
+from .hkjc_advanced import attach_advanced_profiles, sync_advanced_batch
 from .hkjc_live import fetch_live_hkjc_meeting, refresh_live_hkjc_odds
 from .quant_engine import evaluate_meeting
 from .seed_data import build_seed_meeting
@@ -231,6 +232,8 @@ def _compute_meeting_cached(config: Dict[str, Any]) -> tuple[str, bytes, bool]:
         return etag, body, True
 
     overlays = state.storage.get_overlays()
+    adv_map = state.storage.get_advanced_profiles()
+    attach_advanced_profiles(state.raw_meeting, adv_map)
     payload = evaluate_meeting(state.raw_meeting, config, custom_overlays=overlays)
     payload["meta"] = {
         "state_version": state.version,
@@ -393,6 +396,21 @@ def admin_sync_full(_: str = Depends(require_admin)) -> Dict[str, Any]:
         "action": "sync_full",
         "timestamp": state.last_sync_at,
         **info,
+    }
+
+
+@app.post("/api/admin/sync/advanced")
+def admin_sync_advanced(_: str = Depends(require_admin)) -> Dict[str, Any]:
+    if state.data_mode != "HKJC_LIVE":
+        raise HTTPException(status_code=503, detail="Live HKJC meeting unavailable for advanced sync")
+    res = sync_advanced_batch(state.storage, state.raw_meeting, max_fetches=16)
+    state.bump_version()
+    return {
+        "ok": True,
+        "action": "sync_advanced",
+        "meeting_date": state.raw_meeting.get("meeting_date"),
+        **res,
+        "timestamp": datetime.now(timezone.utc).isoformat(),
     }
 
 

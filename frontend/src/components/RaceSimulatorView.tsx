@@ -185,6 +185,23 @@ export const RaceSimulatorView: React.FC<RaceSimulatorViewProps> = ({
             <Gauge size={12} />
             {sim.runs.toLocaleString()} {t(lang, '次', 'runs')} · {sim.elapsedMs}ms
           </span>
+          {sim.sectionalCoverageCount > 0 ? (
+            <span className="sim-sec-badge mono">
+              {t(
+                lang,
+                `實測分段引擎: ${sim.sectionalCoverageCount}/${sim.runners.length} 匹 (400m/200m)`,
+                `Sectional Engine: ${sim.sectionalCoverageCount}/${sim.runners.length} (400m/200m)`,
+              )}
+            </span>
+          ) : sim.historyCoverageCount > 0 ? (
+            <span className="sim-hist-badge mono">
+              {t(
+                lang,
+                `實測走位: ${sim.historyCoverageCount}/${sim.runners.length} 匹`,
+                `Running Pos: ${sim.historyCoverageCount}/${sim.runners.length}`,
+              )}
+            </span>
+          ) : null}
           <span className="sim-meta-chip">
             {t(lang, '實際步速抽樣', 'Sampled Pace')}:{' '}
             <strong className="mono">
@@ -415,12 +432,13 @@ export const RaceSimulatorView: React.FC<RaceSimulatorViewProps> = ({
           <table className="data-table sim-table">
             <thead>
               <tr>
-                <th>{t(lang, '馬匹（檔位 / 跑法）', 'Runner (Draw / Style)')}</th>
+                <th>{t(lang, '馬匹（檔位 / 跑法 / 實測走位）', 'Runner (Draw / Style / Run Pos)')}</th>
+                <th className="num">{t(lang, '末段 400m', 'Final 400m')}</th>
                 <th className="num">{t(lang, '1st 勝率', '1st')}</th>
                 <th className="num">2nd</th>
                 <th className="num">3rd</th>
                 <th className="num">4th</th>
-                <th style={{ minWidth: 170 }}>{t(lang, '前 3 率 & 分佈條', 'Top 3 & Distribution')}</th>
+                <th style={{ minWidth: 160 }}>{t(lang, '前 3 率 & 分佈條', 'Top 3 & Distribution')}</th>
                 <th className="num">{t(lang, '慢步速', 'Slow')}</th>
                 <th className="num">{t(lang, '正常', 'Normal')}</th>
                 <th className="num">{t(lang, '快步速', 'Fast')}</th>
@@ -441,10 +459,36 @@ export const RaceSimulatorView: React.FC<RaceSimulatorViewProps> = ({
                             {t(lang, rn.horse_name_zh, rn.horse_name)}
                           </span>
                           <span className="sim-runner-meta mono">
-                            D{rn.draw} · {formatStyleBadge(rn.running_style)} · {fmtOdds(rn.tote_odds)}
+                            D{rn.draw} · {formatStyleBadge(rn.running_style)}{' '}
+                            {rn.styleSource === 'HKJC_HISTORY' && (
+                              <span className="sim-src-pill">{t(lang, '實測', 'Real')}</span>
+                            )}{' '}
+                            · {fmtOdds(rn.tote_odds)}
                           </span>
+                          {rn.recentPositions && (
+                            <span className="sim-runner-meta mono muted">
+                              {rn.recentPositions}
+                            </span>
+                          )}
                         </div>
                       </div>
+                    </td>
+                    <td className="num mono" style={{ whiteSpace: 'nowrap' }}>
+                      {rn.avgFinal400m != null ? (
+                        <>
+                          <div>{rn.avgFinal400m.toFixed(2)}s</div>
+                          {rn.avgFinal400mVsField != null && (
+                            <div
+                              className={rn.avgFinal400mVsField >= 0 ? 'text-emerald' : 'text-coral'}
+                              style={{ fontSize: 10 }}
+                            >
+                              {rn.avgFinal400mVsField >= 0 ? `+${rn.avgFinal400mVsField.toFixed(2)}` : rn.avgFinal400mVsField.toFixed(2)}s
+                            </div>
+                          )}
+                        </>
+                      ) : (
+                        <span className="muted">—</span>
+                      )}
                     </td>
                     <td className="num mono text-sky"><strong>{fmtPct(rn.winPct, 1)}</strong></td>
                     <td className="num mono">{fmtPct(rn.secondPct, 1)}</td>
@@ -503,11 +547,17 @@ export const RaceSimulatorView: React.FC<RaceSimulatorViewProps> = ({
       {/* Honest Methodology Footer */}
       <div className="panel panel-body sim-footer">
         <strong>{t(lang, '方法與數據誠實說明', 'Methodology & Data Disclosure')}：</strong>
-        {t(
-          lang,
-          '本模擬器於瀏覽器本地以 Gumbel-Max 情景蒙地卡羅運算（零後端延遲），底層基礎實力來自現行 HKJC 官方排位表與即時賠率之兩階段融合機率（p_final），再疊加隨機步速劇本、移欄偏差擺動與馬匹不確定度方差 σ（新馬、久休、體重劇變方差較高）。注意：現階段跑法（SPD/OP/EP/PCK/LP/C）係由排位欄位推估，尚未接入馬匹過往真實 400m 分段時間與沿途走位存檔。',
-          'Runs client-side via Scenario Monte Carlo (Gumbel-Max) over the fused two-stage p_final from HKJC RaceCard and live odds, adding stochastic pace regimes, rail bias swings, and runner variance σ (higher for debutants, long layoffs, and sharp weight shifts). Note: running_style is currently estimated from RaceCard fields rather than historical 400m sectionals or running positions.',
-        )}
+        {sim.sectionalCoverageCount > 0
+          ? t(
+              lang,
+              `已接入本場 ${sim.historyCoverageCount}/${sim.runners.length} 匹 HKJC 實測沿途走位及 ${sim.sectionalCoverageCount}/${sim.runners.length} 匹 400m/200m 官方分段時間（由背景 Cron 預先抓入 D1）。模擬器以早段實測位置係數與末段 400m/200m 衝刺／衰減速度驅動快慢步速物理權重；新馬或未有往績馬匹會保留較高波幅 σ 並以排位表推估跑法。`,
+              `Active sectional physics: ${sim.historyCoverageCount}/${sim.runners.length} runners have real HKJC running positions and ${sim.sectionalCoverageCount}/${sim.runners.length} have official 400m/200m sectionals synced into D1. Pace regime sensitivity is driven by measured early position and closing/fatigue splits; debutants without history retain higher σ and RaceCard-estimated style.`,
+            )
+          : t(
+              lang,
+              '本模擬器於瀏覽器本地以 Gumbel-Max 情景蒙地卡羅運算（零後端延遲），底層基礎實力來自現行 HKJC 官方排位表與即時賠率之兩階段融合機率（p_final），再疊加隨機步速劇本、移欄偏差擺動與馬匹不確定度方差 σ（新馬、久休、體重劇變方差較高）。注意：本場進階分段數據正等待背景 Cron 同步至 D1，暫以排位欄位推估跑法。',
+              'Runs client-side via Scenario Monte Carlo (Gumbel-Max) over fused two-stage p_final with stochastic pace regimes, rail bias swings, and runner variance σ. Advanced HKJC sectional data for this race is pending background Cron sync into D1; running style currently falls back to RaceCard estimates.',
+            )}
       </div>
     </div>
   );

@@ -99,6 +99,39 @@ export async function postAdminSyncFull(token: string): Promise<{ ok: boolean; s
   return { ok: true, status: res.status, version: data.version };
 }
 
+export async function postAdminSyncAdvanced(token: string): Promise<{
+  ok: boolean;
+  status: number;
+  detail?: string;
+  phase?: string;
+  fetched?: number;
+  remaining?: number;
+  coverage?: {
+    total_runners: number;
+    history_parsed: number;
+    sectional_synced: number;
+    barrier_trials_matched: number;
+  };
+}> {
+  const res = await fetch('/api/admin/sync/advanced', {
+    method: 'POST',
+    headers: getAdminHeaders(token),
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({ detail: `HTTP ${res.status}` }));
+    return { ok: false, status: res.status, detail: err.detail };
+  }
+  const data = await res.json();
+  return {
+    ok: true,
+    status: res.status,
+    phase: data.phase,
+    fetched: data.fetched,
+    remaining: data.remaining,
+    coverage: data.coverage,
+  };
+}
+
 export async function postLockT2m(
   raceNo: number,
   params: MeetingQueryParams,

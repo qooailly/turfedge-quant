@@ -27,4 +27,7 @@ export default {
       database_id: "3ea18105-6eb6-4cc5-b098-e3eae9aeb3a4",
     },
   ],
+  triggers: {
+    crons: ["*/15 * * * *"],
+  },
 };
