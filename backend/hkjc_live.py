@@ -568,19 +568,20 @@ def fetch_hko_weather() -> Dict[str, Any]:
 
 
 def fetch_race_live_odds(iso_date: str, venue: str, race_no: int) -> Dict[str, Any]:
-    """Fetch real live WIN, PLA, QIN, FCT odds and pool investments for one race."""
+    """Fetch real live WIN, PLA, QIN, QPL, FCT odds and pool investments for one race."""
     out: Dict[str, Any] = {
         "race_no": race_no,
         "win": {},
         "pla": {},
         "qin": {},
+        "qpl": {},
         "fct": {},
         "pool_investments": {},
         "last_update": None,
     }
     res = _hkjc_gql(
         HORSE_ODDS_QUERY,
-        {"date": iso_date, "venueCode": venue, "raceNo": race_no, "oddsTypes": ["WIN", "PLA", "QIN", "FCT"]},
+        {"date": iso_date, "venueCode": venue, "raceNo": race_no, "oddsTypes": ["WIN", "PLA", "QIN", "QPL", "FCT"]},
     )
     pools = ((res.get("data") or {}).get("raceMeetings") or [{}])[0].get("pmPools") or []
     for p in pools:
@@ -600,6 +601,9 @@ def fetch_race_live_odds(iso_date: str, venue: str, race_no: int) -> Dict[str, A
             elif otype == "QIN" and len(parts) == 2:
                 a, b = sorted(parts)
                 out["qin"][f"{a}-{b}"] = val
+            elif otype == "QPL" and len(parts) == 2:
+                a, b = sorted(parts)
+                out["qpl"][f"{a}-{b}"] = val
             elif otype == "FCT" and len(parts) == 2:
                 out["fct"][f"{parts[0]}>{parts[1]}"] = val
 
@@ -607,7 +611,7 @@ def fetch_race_live_odds(iso_date: str, venue: str, race_no: int) -> Dict[str, A
     try:
         pres = _hkjc_gql(
             HORSE_POOL_QUERY,
-            {"date": iso_date, "venueCode": venue, "raceNo": race_no, "oddsTypes": ["WIN", "PLA", "QIN", "FCT"]},
+            {"date": iso_date, "venueCode": venue, "raceNo": race_no, "oddsTypes": ["WIN", "PLA", "QIN", "QPL", "FCT"]},
         )
         pinvs = ((pres.get("data") or {}).get("raceMeetings") or [{}])[0].get("poolInvs") or []
         for p in pinvs:
@@ -619,6 +623,76 @@ def fetch_race_live_odds(iso_date: str, venue: str, race_no: int) -> Dict[str, A
         pass
 
     return out
+
+
+def derive_pool_schedule(race_nos: List[int]) -> Dict[str, Any]:
+    rs = sorted(race_nos)
+    n = len(rs)
+    six_up = rs[-6:] if n >= 6 else list(rs)
+    if n >= 11:
+        tt = [5, 6, 7]
+    elif n >= 8:
+        tt = [4, 5, 6]
+    else:
+        tt = rs[-3:] if n >= 3 else list(rs)
+    dt: List[List[int]] = []
+    if n >= 6:
+        for i in range(1, n - 1, 2):
+            dt.append([rs[i], rs[i + 1]])
+    elif n >= 2:
+        dt.append(rs[-2:])
+    tbl: List[List[int]] = []
+    if n >= 9:
+        tbl.append(rs[2:5])
+        tbl.append(rs[-3:])
+    elif n >= 3:
+        tbl.append(rs[-3:])
+    doubles = [[rs[i], rs[i + 1]] for i in range(max(0, n - 1))]
+    return {
+        "source": "DERIVED",
+        "six_up": six_up,
+        "triple_trio": tt,
+        "double_trio": dt,
+        "treble": tbl,
+        "doubles": doubles,
+    }
+
+
+def fetch_pool_schedule(iso_date: str, venue: str, race_nos: List[int]) -> Dict[str, Any]:
+    """Fetch official HKJC multi-race pool legs (TT, DT, TBL) in one GraphQL call."""
+    derived = derive_pool_schedule(race_nos)
+    try:
+        res = _hkjc_gql(
+            HORSE_ODDS_QUERY,
+            {"date": iso_date, "venueCode": venue, "oddsTypes": ["TT", "DT", "TBL"]},
+        )
+        pools = ((res.get("data") or {}).get("raceMeetings") or [{}])[0].get("pmPools") or []
+        tt_legs: List[List[int]] = []
+        dt_legs: List[List[int]] = []
+        tbl_legs: List[List[int]] = []
+        for p in pools:
+            otype = p.get("oddsType")
+            leg_races = [int(x) for x in ((p.get("leg") or {}).get("races") or [])]
+            if not leg_races:
+                continue
+            if otype == "TT":
+                tt_legs.append(leg_races)
+            elif otype == "DT":
+                dt_legs.append(leg_races)
+            elif otype == "TBL":
+                tbl_legs.append(leg_races)
+        if tt_legs or dt_legs or tbl_legs:
+            return {
+                "source": "HKJC_LIVE",
+                "six_up": derived["six_up"],
+                "triple_trio": tt_legs[0] if tt_legs else derived["triple_trio"],
+                "double_trio": dt_legs if dt_legs else derived["double_trio"],
+                "treble": tbl_legs if tbl_legs else derived["treble"],
+                "doubles": derived["doubles"],
+            }
+    except Exception:
+        pass
+    return derived
 
 
 def _apply_race_odds_to_dict(
@@ -652,6 +726,8 @@ def _apply_race_odds_to_dict(
 
     if odds_data.get("qin"):
         race["real_qin_odds"] = odds_data["qin"]
+    if odds_data.get("qpl"):
+        race["real_qpl_odds"] = odds_data["qpl"]
     if odds_data.get("fct"):
         race["real_fct_odds"] = odds_data["fct"]
     if odds_data.get("pool_investments"):
@@ -769,6 +845,7 @@ def fetch_live_hkjc_meeting(storage: Any = None) -> Dict[str, Any]:
             except Exception:
                 pass
 
+    pool_schedule = fetch_pool_schedule(iso_date, venue, [r["race_no"] for r in races])
     weather = fetch_hko_weather()
     rails = sorted({r["rail_config"] for r in races})
     betfair_live = bool(os.getenv("BETFAIR_APP_KEY"))
@@ -779,6 +856,7 @@ def fetch_live_hkjc_meeting(storage: Any = None) -> Dict[str, Any]:
         "venue": venue,
         "venue_zh": "沙田" if venue == "ST" else "跑馬地",
         "rail_summary": " + ".join(rails),
+        "pool_schedule": pool_schedule,
         "telemetry": {
             "going": races[0]["going"] if races else "GOOD",
             "going_zh": races[0]["going_zh"] if races else "好地",
@@ -801,8 +879,8 @@ def fetch_live_hkjc_meeting(storage: Any = None) -> Dict[str, Any]:
             },
             "hkjc_graphql_odds": {
                 "status": "Live" if odds_ok > 0 else "Unavailable",
-                "detail_zh": f"HKJC GraphQL 即時彩池（WIN / PLA / QIN / FCT）：{odds_ok}/{len(races)} 場連線成功",
-                "detail_en": f"HKJC GraphQL live pools (WIN/PLA/QIN/FCT): {odds_ok}/{len(races)} races live",
+                "detail_zh": f"HKJC GraphQL 即時彩池（WIN / PLA / QIN / QPL / FCT ＋ 3T/孖T/三寶賽程）：{odds_ok}/{len(races)} 場連線成功",
+                "detail_en": f"HKJC GraphQL live pools (WIN/PLA/QIN/QPL/FCT + TT/DT/TBL schedule): {odds_ok}/{len(races)} races live",
             },
             "betfair_exchange": {
                 "status": "Live API" if betfair_live else "Not Configured",

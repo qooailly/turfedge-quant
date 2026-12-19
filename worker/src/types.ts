@@ -117,10 +117,20 @@ export interface RawRace {
   straight_m: number;
   track_width_m: number;
   real_qin_odds?: Record<string, number>;
+  real_qpl_odds?: Record<string, number>;
   real_fct_odds?: Record<string, number>;
   pool_investments?: Record<string, number>;
   odds_last_update?: string | null;
   runners: RawRunner[];
+}
+
+export interface PoolSchedule {
+  source: "HKJC_LIVE" | "DERIVED";
+  six_up: number[];
+  triple_trio: number[];
+  double_trio: number[][];
+  treble: number[][];
+  doubles: number[][];
 }
 
 export interface RawMeeting {
@@ -129,6 +139,7 @@ export interface RawMeeting {
   venue: string;
   venue_zh: string;
   rail_summary: string;
+  pool_schedule?: PoolSchedule;
   telemetry: {
     going: string;
     going_zh: string;

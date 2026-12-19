@@ -1,7 +1,7 @@
-import React from 'react';
-import { Printer, Server } from 'lucide-react';
-import { fmtEv, fmtHkd, fmtPct, STRATEGY_LABELS, t } from '../i18n';
-import { Lang, MeetingResponse } from '../types';
+import React, { useState } from 'react';
+import { Copy, Layers, Printer, Server, Sparkles, Trophy } from 'lucide-react';
+import { fmtEv, fmtHkd, fmtOdds, fmtPct, STRATEGY_LABELS, t } from '../i18n';
+import { DeploymentPick, Lang, MeetingResponse, TrioLegDeployment, WinLegDeployment } from '../types';
 
 interface ExecutiveSummaryProps {
   meeting: MeetingResponse;
@@ -9,7 +9,12 @@ interface ExecutiveSummaryProps {
   lastCacheHeader: string | null;
   lang: Lang;
   onSelectRace: (raceNo: number) => void;
+  onOpenBetBuilder?: (raceNo: number) => void;
+  onToast?: (msg: string, tone?: 'ok' | 'warn' | 'err') => void;
 }
+
+const fmtPickShort = (p: DeploymentPick, lang: Lang) =>
+  `#${p.horse_no} ${lang === 'zh' ? p.horse_name_zh : p.horse_name}`;
 
 export const ExecutiveSummary: React.FC<ExecutiveSummaryProps> = ({
   meeting,
@@ -17,11 +22,73 @@ export const ExecutiveSummary: React.FC<ExecutiveSummaryProps> = ({
   lastCacheHeader,
   lang,
   onSelectRace,
+  onOpenBetBuilder,
+  onToast,
 }) => {
   const s = meeting.meeting_summary;
+  const dep = meeting.meeting_deployment;
+  const [sixUpMode, setSixUpMode] = useState<'compact' | 'standard'>('compact');
+  const [multiTab, setMultiTab] = useState<'DT' | 'TBL' | 'DBL'>('DT');
+
+  const copyText = async (text: string, label: string) => {
+    try {
+      await navigator.clipboard.writeText(text);
+      onToast?.(t(lang, `已複製${label}注單！`, `Copied ${label} ticket!`), 'ok');
+    } catch {
+      onToast?.(t(lang, '無法存取剪貼簿', 'Clipboard unavailable'), 'warn');
+    }
+  };
+
+  const buildSixUpCopy = () => {
+    if (!dep) return '';
+    const su = dep.six_up;
+    const isC = sixUpMode === 'compact';
+    const meta = isC ? su.compact : su.standard_2x6;
+    const lines = [
+      `【TurfEdge Quant】${meeting.venue_zh} ${meeting.meeting_date} · 六環彩 (${isC ? '核心省本版' : '雙選穩健版'})`,
+      ...su.legs.map((l) => {
+        const picks = isC
+          ? l.compact_pick_nos.map((no) => (no === l.banker.horse_no ? fmtPickShort(l.banker, lang) : fmtPickShort(l.backup, lang)))
+          : [fmtPickShort(l.banker, lang), fmtPickShort(l.backup, lang)];
+        return `第${l.leg_no}關 R${l.race_no} (${l.distance}m): ${picks.join(' / ')}`;
+      }),
+      `總注數: ${meta.combos} 注 · $10標準=$${meta.cost_10_hkd.toLocaleString()} · 靈活玩(每注$${meta.flexi_unit_hkd})=$${meta.flexi_total_hkd.toLocaleString()}`,
+      `理論六關全中率: ${(meta.joint_hit_prob * 100).toFixed(3)}%`,
+    ];
+    return lines.join('\n');
+  };
+
+  const buildTrioSetCopy = (title: string, legs: TrioLegDeployment[], combos: number, cost10: number, flexiTotal: number, hitProb: number) => {
+    const lines = [
+      `【TurfEdge Quant】${meeting.venue_zh} ${meeting.meeting_date} · ${title}`,
+      ...legs.map(
+        (l, idx) =>
+          `第${idx + 1}關 R${l.race_no} (${l.distance}m): 膽 ${fmtPickShort(l.banker, lang)} 拖 ${l.legs.map((x) => `#${x.horse_no}`).join('/')}`,
+      ),
+      `總注數: ${combos} 注 · $10標準=$${cost10.toLocaleString()} · 靈活玩=$${flexiTotal.toLocaleString()}`,
+      `理論命中率: ${(hitProb * 100).toFixed(4)}%`,
+    ];
+    return lines.join('\n');
+  };
+
+  const buildWinSetCopy = (title: string, legs: WinLegDeployment[], combos: number, cost10: number, hitProb: number) => {
+    const lines = [
+      `【TurfEdge Quant】${meeting.venue_zh} ${meeting.meeting_date} · ${title}`,
+      ...legs.map(
+        (l, idx) =>
+          `第${idx + 1}關 R${l.race_no}: ${l.picks.map((p) => fmtPickShort(p, lang)).join(' / ')}`,
+      ),
+      `總注數: ${combos} 注 · $10總額=$${cost10.toLocaleString()} · 理論勝出率 ${(hitProb * 100).toFixed(2)}%`,
+    ];
+    return lines.join('\n');
+  };
+
+  const ttLabel = dep ? dep.triple_trio.races.map((n) => `R${n}`).join('·') : '—';
+  const suLabel = dep && dep.six_up.races.length ? `R${dep.six_up.races[0]}–R${dep.six_up.races[dep.six_up.races.length - 1]}` : '—';
 
   return (
-    <div>
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+      {/* Top KPI Grid */}
       <div className="kpi-grid">
         <div className="kpi-card">
           <div className="kpi-label">{t(lang, '總場次 / 觀望 PASS', 'Total Races / PASS')}</div>
@@ -41,20 +108,14 @@ export const ExecutiveSummary: React.FC<ExecutiveSummaryProps> = ({
         </div>
 
         <div className="kpi-card">
-          <div className="kpi-label">
-            {s.live_pool_total_hkd && s.live_pool_total_hkd > 0
-              ? t(lang, '即時總彩池 (WIN+PLA+QIN+FCT)', 'Live Total Pool (HK$)')
-              : t(lang, '海外落飛 (STEAM)', 'Cross-Market STEAM')}
-          </div>
-          <div className="kpi-val text-sky">
-            {s.live_pool_total_hkd && s.live_pool_total_hkd > 0
-              ? fmtHkd(s.live_pool_total_hkd)
-              : s.steam_races}
+          <div className="kpi-label">{t(lang, '官方多寶過關賽程', 'Multi-Race Pools')}</div>
+          <div className="kpi-val text-sky" style={{ fontSize: 17 }}>
+            {ttLabel} <span className="text-muted" style={{ fontSize: 12 }}>|</span> {suLabel}
           </div>
           <div className="kpi-sub">
-            {s.live_pool_total_hkd && s.live_pool_total_hkd > 0
-              ? t(lang, '官方 HKJC GraphQL 即時統計', 'Official HKJC GraphQL live sum')
-              : t(lang, 'Betfair/AU 匯差偵測啟用', 'Betfair/AU overlay active')}
+            {dep?.schedule_source === 'HKJC_LIVE'
+              ? t(lang, '已對齊 HKJC 官方 3T / 孖T / 三寶賽程', 'Official HKJC TT / DT / TBL schedule')
+              : t(lang, '預設六環彩尾六場及三T賽程', 'Derived standard pool schedule')}
           </div>
         </div>
 
@@ -68,11 +129,393 @@ export const ExecutiveSummary: React.FC<ExecutiveSummaryProps> = ({
         </div>
       </div>
 
-      {/* Full Card Table */}
-      <section className="panel" style={{ marginBottom: 14 }}>
+      {/* Multi-Race Pools Deployment: Six Up & Triple Trio */}
+      {dep && (
+        <section className="panel">
+          <div className="panel-header" style={{ flexWrap: 'wrap', gap: 8 }}>
+            <h2 className="panel-title">
+              <Layers size={14} className="text-amber" />
+              <span>{t(lang, '過關與多寶彩池投注部署（六環彩 · 3T · 孖T · 三寶 · 孖寶）', 'Multi-Race Pool Deployment (Six Up · 3T · DT · Treble · Doubles)')}</span>
+              <span className={`tag ${dep.schedule_source === 'HKJC_LIVE' ? 'tag-emerald' : 'tag-amber'}`}>
+                {dep.schedule_source === 'HKJC_LIVE' ? t(lang, '官方賽程', 'HKJC Schedule') : t(lang, '推估賽程', 'Derived')}
+              </span>
+            </h2>
+          </div>
+
+          <div className="panel-body deploy-stack">
+            {/* A. Six Up (尾六場) */}
+            <div className="deploy-block">
+              <div className="deploy-block-head">
+                <div>
+                  <div className="deploy-block-title">
+                    <span className="tag tag-sky">6UP</span>
+                    <strong>{t(lang, `六環彩精選（尾六場 ${suLabel} · 前兩名即過關）`, `Six Up Ticket (${suLabel} · Top 2 Advances)`)}</strong>
+                  </div>
+                  <div className="deploy-block-sub">
+                    {sixUpMode === 'compact' ? (
+                      <>
+                        {dep.six_up.compact.combos} {t(lang, '注', 'combos')} · $10標準 {fmtHkd(dep.six_up.compact.cost_10_hkd)} ·{' '}
+                        {t(lang, `靈活玩(每注$${dep.six_up.compact.flexi_unit_hkd})`, `Flexi ($${dep.six_up.compact.flexi_unit_hkd}/ea)`)}{' '}
+                        <strong className="text-emerald">{fmtHkd(dep.six_up.compact.flexi_total_hkd)}</strong> ·{' '}
+                        {t(lang, '六關全中率', 'Joint Top-2')}{' '}
+                        <strong className="text-sky">{(dep.six_up.compact.joint_hit_prob * 100).toFixed(2)}%</strong>
+                      </>
+                    ) : (
+                      <>
+                        {dep.six_up.standard_2x6.combos} {t(lang, '注', 'combos')} · $10標準 {fmtHkd(dep.six_up.standard_2x6.cost_10_hkd)} ·{' '}
+                        {t(lang, `靈活玩(≥$100)`, 'Flexi (≥$100)')}{' '}
+                        <strong className="text-emerald">{fmtHkd(dep.six_up.standard_2x6.flexi_total_hkd)}</strong> ·{' '}
+                        {t(lang, '六關全中率', 'Joint Top-2')}{' '}
+                        <strong className="text-sky">{(dep.six_up.standard_2x6.joint_hit_prob * 100).toFixed(2)}%</strong>
+                      </>
+                    )}
+                  </div>
+                </div>
+                <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, alignItems: 'center' }}>
+                  <div className="seg-group">
+                    <button
+                      type="button"
+                      className={`seg-btn ${sixUpMode === 'compact' ? 'active' : ''}`}
+                      onClick={() => setSixUpMode('compact')}
+                    >
+                      {t(lang, '核心省本版', 'Compact')}
+                    </button>
+                    <button
+                      type="button"
+                      className={`seg-btn ${sixUpMode === 'standard' ? 'active' : ''}`}
+                      onClick={() => setSixUpMode('standard')}
+                    >
+                      {t(lang, '雙選穩健版', '2×6 Standard')}
+                    </button>
+                  </div>
+                  <button
+                    type="button"
+                    className="btn"
+                    style={{ padding: '4px 9px', fontSize: 11 }}
+                    onClick={() => copyText(buildSixUpCopy(), t(lang, '六環彩', 'Six Up'))}
+                  >
+                    <Copy size={11} />
+                    <span>{t(lang, '複製六環彩', 'Copy')}</span>
+                  </button>
+                </div>
+              </div>
+
+              <div className="sixup-grid">
+                {dep.six_up.legs.map((leg) => {
+                  const isSingle = sixUpMode === 'compact' && leg.compact_pick_nos.length === 1;
+                  const hit = sixUpMode === 'compact' ? leg.compact_hit_prob : leg.pair_top2_prob;
+                  return (
+                    <button
+                      key={leg.race_no}
+                      type="button"
+                      className="leg-card"
+                      onClick={() => onSelectRace(leg.race_no)}
+                    >
+                      <div className="leg-card-top">
+                        <span className="mono" style={{ fontWeight: 700 }}>
+                          L{leg.leg_no} · R{leg.race_no}
+                        </span>
+                        <span className={`tag ${isSingle ? 'tag-emerald' : 'tag-muted'}`}>
+                          {isSingle ? t(lang, '穩膽單選', 'Single') : t(lang, '雙選', '2 Picks')}
+                        </span>
+                      </div>
+                      <div className="leg-card-meta">
+                        {leg.distance}m {leg.surface === 'AWT' ? 'AWT' : leg.rail_config} · {leg.post_time_hkt}
+                      </div>
+                      <div className="leg-pick-row">
+                        <span className="tag tag-amber">{t(lang, '膽', 'B')}</span>
+                        <span className="leg-horse">
+                          #{leg.banker.horse_no} {t(lang, leg.banker.horse_name_zh, leg.banker.horse_name)}
+                        </span>
+                        <span className="mono text-secondary" style={{ fontSize: 10.5, marginLeft: 'auto' }}>
+                          {fmtPct(leg.banker.p_top2, 0)}
+                        </span>
+                      </div>
+                      <div className="leg-pick-row" style={{ opacity: isSingle ? 0.55 : 1 }}>
+                        <span className="tag tag-sky">{t(lang, '副', '2')}</span>
+                        <span className="leg-horse">
+                          #{leg.backup.horse_no} {t(lang, leg.backup.horse_name_zh, leg.backup.horse_name)}
+                        </span>
+                        <span className="mono text-secondary" style={{ fontSize: 10.5, marginLeft: 'auto' }}>
+                          {fmtPct(leg.backup.p_top2, 0)}
+                        </span>
+                      </div>
+                      {leg.dark_horse && (
+                        <div className="leg-pick-meta">
+                          {t(lang, '冷腳參考', 'Longshot')}: #{leg.dark_horse.horse_no}{' '}
+                          {t(lang, leg.dark_horse.horse_name_zh, leg.dark_horse.horse_name)} ({fmtOdds(leg.dark_horse.tote_odds)})
+                        </div>
+                      )}
+                      <div className="leg-foot">
+                        <span>{t(lang, '過關機率', 'Pass%')}</span>
+                        <strong className="mono text-sky">{fmtPct(hit, 1)}</strong>
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            {/* B. Triple Trio (3T) */}
+            <div className="deploy-block">
+              <div className="deploy-block-head">
+                <div>
+                  <div className="deploy-block-title">
+                    <span className="tag tag-amber">3T</span>
+                    <strong>{t(lang, `三T 一膽四腳部署（${ttLabel}）`, `Triple Trio 1 Banker + 4 Legs (${ttLabel})`)}</strong>
+                  </div>
+                  <div className="deploy-block-sub">
+                    {dep.triple_trio.total_combos} {t(lang, '注', 'combos')} · $10標準 {fmtHkd(dep.triple_trio.cost_10_hkd)} ·{' '}
+                    {t(lang, `靈活玩(每注$${dep.triple_trio.flexi_unit_hkd})`, `Flexi ($${dep.triple_trio.flexi_unit_hkd}/ea)`)}{' '}
+                    <strong className="text-emerald">{fmtHkd(dep.triple_trio.flexi_total_hkd)}</strong> ·{' '}
+                    {t(lang, '三關全中率', 'Joint 3-Leg Hit')}{' '}
+                    <strong className="text-amber">{(dep.triple_trio.joint_hit_prob * 100).toFixed(3)}%</strong>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  className="btn"
+                  style={{ padding: '4px 9px', fontSize: 11 }}
+                  onClick={() =>
+                    copyText(
+                      buildTrioSetCopy(
+                        `三T (${ttLabel})`,
+                        dep.triple_trio.legs,
+                        dep.triple_trio.total_combos,
+                        dep.triple_trio.cost_10_hkd,
+                        dep.triple_trio.flexi_total_hkd,
+                        dep.triple_trio.joint_hit_prob,
+                      ),
+                      t(lang, '三T', 'Triple Trio'),
+                    )
+                  }
+                >
+                  <Copy size={11} />
+                  <span>{t(lang, '複製三T注單', 'Copy 3T')}</span>
+                </button>
+              </div>
+
+              <div className="tt-grid">
+                {dep.triple_trio.legs.map((leg, idx) => (
+                  <button
+                    key={leg.race_no}
+                    type="button"
+                    className="leg-card tt-leg-card"
+                    onClick={() => (onOpenBetBuilder ? onOpenBetBuilder(leg.race_no) : onSelectRace(leg.race_no))}
+                  >
+                    <div className="leg-card-top">
+                      <span className="mono" style={{ fontWeight: 700 }}>
+                        {t(lang, `三T 第${idx + 1}關 · R${leg.race_no}`, `3T Leg ${idx + 1} · R${leg.race_no}`)}
+                      </span>
+                      <span className="tag tag-emerald">
+                        {t(lang, `命中 ${fmtPct(leg.trio_hit_prob, 1)}`, `Hit ${fmtPct(leg.trio_hit_prob, 1)}`)}
+                      </span>
+                    </div>
+                    <div className="leg-card-meta">
+                      {t(lang, leg.class_zh ?? '', leg.class ?? '')} · {leg.distance}m {leg.surface === 'AWT' ? 'AWT' : leg.rail_config}
+                    </div>
+                    <div className="leg-pick-row" style={{ marginTop: 4 }}>
+                      <span className="tag tag-amber">{t(lang, '1膽', 'B')}</span>
+                      <strong className="leg-horse">
+                        #{leg.banker.horse_no} {t(lang, leg.banker.horse_name_zh, leg.banker.horse_name)}
+                      </strong>
+                      <span className="mono text-emerald" style={{ fontSize: 10.5, marginLeft: 'auto' }}>
+                        P {fmtPct(leg.banker.p_top3, 0)}
+                      </span>
+                    </div>
+                    <div className="tt-legs-wrap">
+                      {leg.legs.map((lk) => (
+                        <span key={lk.horse_no} className="horse-pill">
+                          <span className="mono">#{lk.horse_no}</span> {t(lang, lk.horse_name_zh, lk.horse_name)}{' '}
+                          <span className="mono text-muted">{fmtOdds(lk.tote_odds)}</span>
+                        </span>
+                      ))}
+                    </div>
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {/* C. Double Trio / Treble / Doubles */}
+            <div className="deploy-block">
+              <div className="deploy-block-head">
+                <div className="deploy-block-title">
+                  <Trophy size={13} className="text-emerald" />
+                  <strong>{t(lang, '孖T · 三寶 · 孖寶過關精選', 'Double Trio · Treble · Doubles')}</strong>
+                </div>
+                <div className="seg-group">
+                  <button
+                    type="button"
+                    className={`seg-btn ${multiTab === 'DT' ? 'active' : ''}`}
+                    onClick={() => setMultiTab('DT')}
+                  >
+                    {t(lang, `孖T (${dep.double_trio.length})`, `DT (${dep.double_trio.length})`)}
+                  </button>
+                  <button
+                    type="button"
+                    className={`seg-btn ${multiTab === 'TBL' ? 'active' : ''}`}
+                    onClick={() => setMultiTab('TBL')}
+                  >
+                    {t(lang, `三寶 (${dep.treble.length})`, `TBL (${dep.treble.length})`)}
+                  </button>
+                  <button
+                    type="button"
+                    className={`seg-btn ${multiTab === 'DBL' ? 'active' : ''}`}
+                    onClick={() => setMultiTab('DBL')}
+                  >
+                    {t(lang, `孖寶 (${dep.doubles.length})`, `DBL (${dep.doubles.length})`)}
+                  </button>
+                </div>
+              </div>
+
+              {multiTab === 'DT' && (
+                <div className="multi-card-grid">
+                  {dep.double_trio.map((dt) => (
+                    <div key={dt.pool_no} className={`leg-card ${dt.is_top_pick ? 'highlight' : ''}`}>
+                      <div className="leg-card-top">
+                        <span className="mono" style={{ fontWeight: 700 }}>
+                          {t(lang, `孖T #${dt.pool_no}`, `DT #${dt.pool_no}`)} · R{dt.races.join(' & R')}
+                        </span>
+                        <div style={{ display: 'flex', gap: 4 }}>
+                          {dt.is_top_pick && <span className="tag tag-emerald">{t(lang, '首選', 'Best')}</span>}
+                          <button
+                            type="button"
+                            className="btn"
+                            style={{ padding: '2px 6px', fontSize: 10 }}
+                            onClick={() =>
+                              copyText(
+                                buildTrioSetCopy(
+                                  `孖T R${dt.races.join(' & R')}`,
+                                  dt.legs,
+                                  dt.combos,
+                                  dt.cost_10_hkd,
+                                  dt.flexi_total_hkd,
+                                  dt.joint_hit_prob,
+                                ),
+                                `孖T R${dt.races.join('/')}`,
+                              )
+                            }
+                          >
+                            <Copy size={10} />
+                          </button>
+                        </div>
+                      </div>
+                      {dt.legs.map((l) => (
+                        <div key={l.race_no} className="multi-leg-line">
+                          <span className="mono text-sky">R{l.race_no}</span>
+                          <span>
+                            <strong>#{l.banker.horse_no}</strong> {t(lang, l.banker.horse_name_zh, l.banker.horse_name)}{' '}
+                            <span className="text-muted">拖</span>{' '}
+                            <span className="mono">{l.legs.map((x) => `#${x.horse_no}`).join('/')}</span>
+                          </span>
+                          <span className="mono text-muted" style={{ marginLeft: 'auto' }}>{fmtPct(l.trio_hit_prob, 1)}</span>
+                        </div>
+                      ))}
+                      <div className="leg-foot">
+                        <span>{dt.combos}注 · {t(lang, `靈活玩 $${dt.flexi_total_hkd}`, `Flexi $${dt.flexi_total_hkd}`)}</span>
+                        <strong className="mono text-emerald">{t(lang, '中率', 'Hit')} {(dt.joint_hit_prob * 100).toFixed(2)}%</strong>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              {multiTab === 'TBL' && (
+                <div className="multi-card-grid">
+                  {dep.treble.map((tb) => (
+                    <div key={tb.pool_no} className="leg-card">
+                      <div className="leg-card-top">
+                        <span className="mono" style={{ fontWeight: 700 }}>
+                          {t(lang, `三寶 #${tb.pool_no}`, `TBL #${tb.pool_no}`)} · R{tb.races.join('→')}
+                        </span>
+                        <button
+                          type="button"
+                          className="btn"
+                          style={{ padding: '2px 6px', fontSize: 10 }}
+                          onClick={() =>
+                            copyText(
+                              buildWinSetCopy(`三寶 R${tb.races.join('→')}`, tb.legs, tb.combos, tb.cost_10_hkd, tb.joint_win_prob),
+                              `三寶 R${tb.races.join('→')}`,
+                            )
+                          }
+                        >
+                          <Copy size={10} />
+                        </button>
+                      </div>
+                      {tb.legs.map((l) => (
+                        <div key={l.race_no} className="multi-leg-line">
+                          <span className="mono text-sky">R{l.race_no}</span>
+                          <span>
+                            {l.picks.map((p) => `#${p.horse_no} ${t(lang, p.horse_name_zh, p.horse_name)}`).join(' / ')}
+                          </span>
+                          <span className="mono text-muted" style={{ marginLeft: 'auto' }}>{fmtPct(l.combined_win_prob, 1)}</span>
+                        </div>
+                      ))}
+                      <div className="leg-foot">
+                        <span>{tb.combos}注 · $10={fmtHkd(tb.cost_10_hkd)}</span>
+                        <strong className="mono text-sky">{t(lang, '過關勝率', 'Win%')} {(tb.joint_win_prob * 100).toFixed(2)}%</strong>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              {multiTab === 'DBL' && (
+                <div className="multi-card-grid">
+                  {dep.doubles.map((db) => (
+                    <div key={db.races.join('-')} className={`leg-card ${db.is_final_double ? 'highlight' : ''}`}>
+                      <div className="leg-card-top">
+                        <span className="mono" style={{ fontWeight: 700 }}>
+                          {t(lang, '孖寶', 'Double')} R{db.races[0]}→R{db.races[1]}
+                        </span>
+                        <div style={{ display: 'flex', gap: 4 }}>
+                          {db.is_final_double && <span className="tag tag-amber">{t(lang, '尾場', 'Final')}</span>}
+                          <button
+                            type="button"
+                            className="btn"
+                            style={{ padding: '2px 6px', fontSize: 10 }}
+                            onClick={() =>
+                              copyText(
+                                buildWinSetCopy(`孖寶 R${db.races.join('→')}`, db.legs, db.combos, db.cost_10_hkd, db.joint_win_prob),
+                                `孖寶 R${db.races.join('→')}`,
+                              )
+                            }
+                          >
+                            <Copy size={10} />
+                          </button>
+                        </div>
+                      </div>
+                      {db.legs.map((l) => (
+                        <div key={l.race_no} className="multi-leg-line">
+                          <span className="mono text-sky">R{l.race_no}</span>
+                          <span>
+                            {l.picks.map((p) => `#${p.horse_no} ${t(lang, p.horse_name_zh, p.horse_name)}`).join(' / ')}
+                          </span>
+                          <span className="mono text-muted" style={{ marginLeft: 'auto' }}>{fmtPct(l.combined_win_prob, 1)}</span>
+                        </div>
+                      ))}
+                      <div className="leg-foot">
+                        <span>{db.combos}注 · $10={fmtHkd(db.cost_10_hkd)}</span>
+                        <strong className="mono text-emerald">{t(lang, '過關勝率', 'Win%')} {(db.joint_win_prob * 100).toFixed(1)}%</strong>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          </div>
+        </section>
+      )}
+
+      {/* Full Card Tips & Multi-Pool Deployment Summary Table */}
+      <section className="panel">
         <div className="panel-header">
           <h2 className="panel-title">
-            {t(lang, `全日賽事執行摘要（${meeting.venue_zh} · ${meeting.meeting_date}）`, `Full-Card Summary (${meeting.venue} · ${meeting.meeting_date})`)}
+            {t(
+              lang,
+              `全卡心水與彩池部署總表（${meeting.venue_zh} · ${meeting.meeting_date}）`,
+              `All-Races Tips & Multi-Pool Deployment (${meeting.venue} · ${meeting.meeting_date})`,
+            )}
           </h2>
           <button type="button" className="btn no-print" onClick={() => window.print()}>
             <Printer size={13} />
@@ -83,72 +526,109 @@ export const ExecutiveSummary: React.FC<ExecutiveSummaryProps> = ({
           <table className="data-table">
             <thead>
               <tr>
-                <th className="sticky-col">{t(lang, '場次 / 賽事名稱', 'Race')}</th>
-                <th>{t(lang, '跑道', 'Surface')}</th>
-                <th className="num-col">{t(lang, '途程', 'Dist')}</th>
-                <th className="num-col">α / γ</th>
-                <th className="num-col">{t(lang, '覆蓋率', 'Cov')}</th>
-                <th>{t(lang, '決策狀態', 'Status')}</th>
-                <th>{t(lang, '策略模式', 'Strategy')}</th>
-                <th className="num-col">{t(lang, '傳統大熱EV', 'Trad EV')}</th>
-                <th className="num-col">{t(lang, '組合 EV', 'TE EV')}</th>
-                <th className="num-col">{t(lang, '注數', 'Tix')}</th>
+                <th className="sticky-col">{t(lang, '場次 / 路程', 'Race')}</th>
+                <th>{t(lang, '主膽（賠率 · 勝% · 位%）', 'Banker')}</th>
+                <th>{t(lang, '4 核心配腳', '4 Legs')}</th>
+                <th>{t(lang, '各彩池命中率與保本參考', 'Pool Hit Rates & Targets')}</th>
+                <th>{t(lang, '策略 / 狀態', 'Status')}</th>
                 <th className="num-col">{t(lang, '注碼', 'Stake')}</th>
+                <th className="no-print">{t(lang, '部署', 'Build')}</th>
               </tr>
             </thead>
             <tbody>
               {meeting.races.map((r) => {
                 const st = r.strategy;
                 const sl = STRATEGY_LABELS[st.strategy_type] ?? { zh: st.strategy_type, en: st.strategy_type };
+                const d = r.deployment;
+                const banker = d ? r.runners.find((u) => u.horse_no === d.banker_no) : undefined;
+                const legs = d ? d.leg_nos.map((no) => r.runners.find((u) => u.horse_no === no)).filter(Boolean) : [];
                 return (
                   <tr key={r.race_no} onClick={() => onSelectRace(r.race_no)}>
                     <td className="sticky-col">
                       <span className="mono" style={{ fontWeight: 700, marginRight: 6 }}>R{r.race_no}</span>
                       <strong>{t(lang, r.race_name_zh, r.race_name)}</strong>
                       <div style={{ fontSize: 11, color: 'var(--text-secondary)' }}>
-                        {r.post_time_hkt} · {t(lang, r.class_zh, r.class)}
+                        {r.post_time_hkt} · {r.distance}m{' '}
+                        <span className={r.surface === 'AWT' ? 'text-amber' : 'text-sky'}>
+                          {r.surface === 'AWT' ? 'AWT' : r.rail_config}
+                        </span>{' '}
+                        · {t(lang, r.class_zh, r.class)}
                       </div>
                     </td>
                     <td>
-                      <span className={`tag ${r.surface === 'AWT' ? 'tag-amber' : 'tag-sky'}`}>
-                        {r.surface === 'AWT' ? 'AWT' : `Turf ${r.rail_config}`}
-                      </span>
-                    </td>
-                    <td className="num-col">{r.distance}m</td>
-                    <td className="num-col">
-                      <span className="text-sky">{(r.weights.alpha * 100).toFixed(1)}</span>/
-                      <span className="text-secondary">{(r.weights.gamma * 100).toFixed(1)}</span>
-                    </td>
-                    <td className="num-col text-secondary">{fmtPct(r.weights.prior_speed_coverage, 0)}</td>
-                    <td>
-                      <span
-                        className={`tag ${
-                          st.decision_status === 'GO'
-                            ? 'tag-emerald'
-                            : st.decision_status === 'WATCHLIST'
-                            ? 'tag-amber'
-                            : 'tag-muted'
-                        }`}
-                      >
-                        {st.decision_status}
-                      </span>
+                      {banker ? (
+                        <div>
+                          <div style={{ display: 'flex', alignItems: 'center', gap: 5 }}>
+                            <span className="tag tag-amber">#{banker.horse_no}</span>
+                            <strong>{t(lang, banker.horse_name_zh, banker.horse_name)}</strong>
+                            {banker.tags.includes('FADED_FAV') && (
+                              <span className="tag tag-coral">{t(lang, '飛', 'F')}</span>
+                            )}
+                          </div>
+                          <div className="mono text-secondary" style={{ fontSize: 10.5, marginTop: 2 }}>
+                            {fmtOdds(banker.tote_odds)} · W {fmtPct(banker.p_final, 1)} · P {fmtPct(banker.p_place, 0)}
+                          </div>
+                        </div>
+                      ) : (
+                        '—'
+                      )}
                     </td>
                     <td>
-                      <span className={`tag ${st.fade_favorite ? 'tag-coral' : 'tag-muted'}`}>
-                        {t(lang, sl.zh, sl.en)}
-                      </span>
+                      <div className="legs-cell-wrap">
+                        {legs.map((lk) =>
+                          lk ? (
+                            <span key={lk.horse_no} className="horse-pill">
+                              <span className="mono">#{lk.horse_no}</span> {t(lang, lk.horse_name_zh, lk.horse_name)}{' '}
+                              <span className="mono text-muted">{fmtOdds(lk.tote_odds)}</span>
+                            </span>
+                          ) : null,
+                        )}
+                      </div>
                     </td>
-                    <td className="num-col text-coral">{fmtEv(st.comparison.traditional_banker_avg_qin_ev)}</td>
-                    <td className={`num-col ${st.comparison.turfedge_portfolio_avg_ev >= 1 ? 'text-emerald' : 'text-muted'}`} style={{ fontWeight: 700 }}>
-                      {st.comparison.turfedge_portfolio_avg_ev > 0 ? fmtEv(st.comparison.turfedge_portfolio_avg_ev) : '—'}
+                    <td>
+                      {d ? (
+                        <div style={{ display: 'flex', flexDirection: 'column', gap: 3 }}>
+                          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4 }}>
+                            <span className="tag tag-sky">{t(lang, `連贏 ${fmtPct(d.pools.QIN.hit_prob, 1)}`, `QIN ${fmtPct(d.pools.QIN.hit_prob, 1)}`)}</span>
+                            <span className="tag tag-emerald">{t(lang, `位置Q ${fmtPct(d.pools.QPL.hit_prob, 1)}`, `QPL ${fmtPct(d.pools.QPL.hit_prob, 1)}`)}</span>
+                            <span className="tag tag-muted">{t(lang, `單T ${fmtPct(d.pools.TRI.hit_prob, 1)}`, `TRI ${fmtPct(d.pools.TRI.hit_prob, 1)}`)}</span>
+                            <span className="tag tag-amber">{t(lang, `四重 ${fmtPct(d.pools.QTT.hit_prob, 2)}`, `QTT ${fmtPct(d.pools.QTT.hit_prob, 2)}`)}</span>
+                          </div>
+                          <div className="mono text-muted" style={{ fontSize: 10 }}>
+                            {t(lang, '連贏均賠≥', 'QIN≥')}{d.pools.QIN.min_avg_odds_plus5 ?? '—'}x ·{' '}
+                            {t(lang, '四重$10≥', 'QTT$10≥')}{d.pools.QTT.breakeven_10 ? `$${d.pools.QTT.breakeven_10.toLocaleString()}` : '—'}
+                          </div>
+                        </div>
+                      ) : (
+                        '—'
+                      )}
                     </td>
-                    <td className="num-col">{st.portfolio_tickets.length}</td>
+                    <td>
+                      <div style={{ display: 'flex', flexDirection: 'column', gap: 3, alignItems: 'flex-start' }}>
+                        <span className={`tag ${st.decision_status === 'GO' ? 'tag-emerald' : st.decision_status === 'WATCHLIST' ? 'tag-amber' : 'tag-muted'}`}>
+                          {st.decision_status}
+                        </span>
+                        <span style={{ fontSize: 10.5, color: 'var(--text-secondary)' }}>
+                          {t(lang, sl.zh, sl.en)}
+                        </span>
+                      </div>
+                    </td>
                     <td className="num-col" style={{ fontWeight: 700 }}>
                       {st.total_armed_stake_hkd > 0
                         ? fmtHkd(st.total_armed_stake_hkd)
                         : st.total_preview_stake_hkd > 0
                         ? `${fmtHkd(st.total_preview_stake_hkd)}*`
                         : '$0'}
+                    </td>
+                    <td className="no-print" onClick={(e) => e.stopPropagation()}>
+                      <button
+                        type="button"
+                        className="btn"
+                        style={{ padding: '3px 8px', fontSize: 10.5 }}
+                        onClick={() => (onOpenBetBuilder ? onOpenBetBuilder(r.race_no) : onSelectRace(r.race_no))}
+                      >
+                        {t(lang, '投注部署', 'Build')}
+                      </button>
                     </td>
                   </tr>
                 );
@@ -158,6 +638,78 @@ export const ExecutiveSummary: React.FC<ExecutiveSummaryProps> = ({
         </div>
       </section>
 
+      {/* Cross-Card Value Watchlist */}
+      {dep && dep.value_watchlist.length > 0 && (
+        <section className="panel">
+          <div className="panel-header">
+            <h2 className="panel-title">
+              <Sparkles size={14} className="text-emerald" />
+              <span>{t(lang, '全卡獨贏／位置／位置Q 值博觀察名單', 'Full-Card Win / Place / QPL Value Watchlist')}</span>
+              <span className="tag tag-muted">Top {dep.value_watchlist.length}</span>
+            </h2>
+          </div>
+          <div className="table-scroll">
+            <table className="data-table">
+              <thead>
+                <tr>
+                  <th className="sticky-col">{t(lang, '場次 / 馬匹', 'Race / Runner')}</th>
+                  <th>{t(lang, '評級', 'Verdict')}</th>
+                  <th className="num-col">{t(lang, '評分', 'Rtg')}</th>
+                  <th className="num-col">{t(lang, '勝率 / 位置率', 'Win% / Pla%')}</th>
+                  <th className="num-col">{t(lang, '獨贏 / EV', 'WIN / EV')}</th>
+                  <th className="num-col">{t(lang, '位置 / EV', 'PLA / EV')}</th>
+                  <th>{t(lang, '最佳位置Q配搭', 'Best Live QPL')}</th>
+                </tr>
+              </thead>
+              <tbody>
+                {dep.value_watchlist.map((w) => (
+                  <tr
+                    key={`${w.race_no}-${w.horse_no}`}
+                    onClick={() => (onOpenBetBuilder ? onOpenBetBuilder(w.race_no) : onSelectRace(w.race_no))}
+                  >
+                    <td className="sticky-col">
+                      <span className="mono text-sky" style={{ fontWeight: 700, marginRight: 5 }}>R{w.race_no}</span>
+                      <span className="mono" style={{ fontWeight: 700, marginRight: 5 }}>#{w.horse_no}</span>
+                      <strong>{t(lang, w.horse_name_zh, w.horse_name)}</strong>
+                    </td>
+                    <td>
+                      <span className={`tag ${w.verdict === 'PLAY' ? 'tag-emerald' : 'tag-amber'}`}>
+                        {w.verdict === 'PLAY' ? t(lang, '可博', 'Play') : t(lang, '觀察', 'Watch')}
+                      </span>
+                    </td>
+                    <td className="num-col">{w.ih_index_v1.toFixed(1)}</td>
+                    <td className="num-col">
+                      <span className="text-sky">{fmtPct(w.p_final)}</span> /{' '}
+                      <span className="text-emerald">{fmtPct(w.p_place, 0)}</span>
+                    </td>
+                    <td className="num-col">
+                      {fmtOdds(w.tote_odds)}{' '}
+                      <span className={w.win_ev >= 1.0 ? 'text-emerald' : 'text-coral'}>({fmtEv(w.win_ev)})</span>
+                    </td>
+                    <td className="num-col">
+                      {fmtOdds(w.place_odds)}{' '}
+                      <span className={(w.place_ev ?? 0) >= 1.0 ? 'text-emerald' : 'text-secondary'}>({fmtEv(w.place_ev)})</span>
+                    </td>
+                    <td>
+                      {w.best_qpl_partner_no ? (
+                        <span className="mono" style={{ fontSize: 11.5 }}>
+                          #{w.horse_no}-#{w.best_qpl_partner_no} · {fmtOdds(w.best_qpl_odds)}{' '}
+                          <span className={(w.best_qpl_ev ?? 0) >= 1.05 ? 'text-emerald' : 'text-secondary'}>
+                            (EV {fmtEv(w.best_qpl_ev)})
+                          </span>
+                        </span>
+                      ) : (
+                        '—'
+                      )}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </section>
+      )}
+
       {/* Source Health & Engineering Architecture Card */}
       <section className="panel">
         <div className="panel-header">
@@ -166,7 +718,7 @@ export const ExecutiveSummary: React.FC<ExecutiveSummaryProps> = ({
             <span>{t(lang, '數據源健康與快取狀態', 'Data Source Health & Cache Telemetry')}</span>
           </h2>
           <div style={{ display: 'flex', gap: 8, fontSize: 11 }}>
-            <span className="tag tag-muted">GZip ON</span>
+            <span className="tag tag-muted">Edge Cache</span>
             <span className="tag tag-sky">ETag {lastEtag ?? '—'}</span>
             <span className="tag tag-emerald">X-Cache: {lastCacheHeader ?? '—'}</span>
           </div>
@@ -177,7 +729,7 @@ export const ExecutiveSummary: React.FC<ExecutiveSummaryProps> = ({
               <div key={key} className="metric-box">
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 4 }}>
                   <span className="mono" style={{ fontSize: 11.5, fontWeight: 700 }}>{key}</span>
-                  <span className={`tag ${info.status === 'Active' || info.status === 'Parsed' || info.status === 'Live API' ? 'tag-emerald' : 'tag-amber'}`}>
+                  <span className={`tag ${info.status === 'Active' || info.status === 'Live' || info.status === 'Parsed' || info.status === 'Live API' ? 'tag-emerald' : 'tag-amber'}`}>
                     {info.status}
                   </span>
                 </div>

@@ -178,6 +178,7 @@ interface ScoredRunner extends RawRunner {
   p_top2: number;
   p_top3: number;
   p_place: number;
+  place_ev: number | null;
   fair_win_odds: number;
   expected_value: number;
   win_trigger_odds: number;
@@ -206,6 +207,7 @@ function computeDecayingStern(pList: number[]) {
   const n = pList.length;
   const fctProb = Array.from({ length: n }, () => Array<number>(n).fill(0));
   const qinProb = Array.from({ length: n }, () => Array<number>(n).fill(0));
+  const qplProb = Array.from({ length: n }, () => Array<number>(n).fill(0));
   const pTop2 = Array<number>(n).fill(0);
   const pTop3 = Array<number>(n).fill(0);
 
@@ -225,7 +227,14 @@ function computeDecayingStern(pList: number[]) {
       const denom3 = Math.max(sumL3 - pL3[i] - pL3[j], 1e-12);
       for (let k = 0; k < n; k++) {
         if (k === i || k === j) continue;
-        pTop3[k] += probIj * (pL3[k] / denom3);
+        const probIjk = probIj * (pL3[k] / denom3);
+        pTop3[k] += probIjk;
+        qplProb[i][j] += probIjk;
+        qplProb[j][i] += probIjk;
+        qplProb[i][k] += probIjk;
+        qplProb[k][i] += probIjk;
+        qplProb[j][k] += probIjk;
+        qplProb[k][j] += probIjk;
       }
       pTop3[i] += probIj;
       pTop3[j] += probIj;
@@ -239,9 +248,256 @@ function computeDecayingStern(pList: number[]) {
   return {
     fct_prob: fctProb,
     qin_prob: qinProb,
+    qpl_prob: qplProb,
     p_top2: pTop2.map((x) => roundTo(clamp(x, 0, 1), 4)),
     p_top3: pTop3.map((x) => roundTo(clamp(x, 0, 1), 4)),
   };
+}
+
+function exactOrder4Prob(
+  pList: number[],
+  pL2: number[],
+  sumL2: number,
+  pL3: number[],
+  sumL3: number,
+  pL4: number[],
+  sumL4: number,
+  a: number,
+  b: number,
+  c: number,
+  d: number,
+): number {
+  const d2 = Math.max(sumL2 - pL2[a], 1e-12);
+  const d3 = Math.max(sumL3 - pL3[a] - pL3[b], 1e-12);
+  const d4 = Math.max(sumL4 - pL4[a] - pL4[b] - pL4[c], 1e-12);
+  return pList[a] * (pL2[b] / d2) * (pL3[c] / d3) * (pL4[d] / d4);
+}
+
+function computePoolStats(
+  pList: number[],
+  stern: ReturnType<typeof computeDecayingStern>,
+  liveQinOdds: Array<Array<number | null>>,
+  liveQplOdds: Array<Array<number | null>>,
+  liveFctOdds: Array<Array<number | null>>,
+  liveQinEv: Array<Array<number | null>>,
+  liveQplEv: Array<Array<number | null>>,
+  liveFctEv: Array<Array<number | null>>,
+  bankerIdx: number,
+  legIdxs: number[],
+) {
+  const n = pList.length;
+  const k = legIdxs.length;
+  const legSet = new Set(legIdxs);
+
+  const pL2 = pList.map((p) => Math.pow(Math.max(p, 1e-9), STERN_L2));
+  const sumL2 = pL2.reduce((a, b) => a + b, 0);
+  const pL3 = pList.map((p) => Math.pow(Math.max(p, 1e-9), STERN_L3));
+  const sumL3 = pL3.reduce((a, b) => a + b, 0);
+  const pL4 = pList.map((p) => Math.pow(Math.max(p, 1e-9), STERN_L4));
+  const sumL4 = pL4.reduce((a, b) => a + b, 0);
+
+  // QIN (1B + kL)
+  let qinHit = 0;
+  const qinOddsVals: number[] = [];
+  let qinBestEv = 0;
+  for (const li of legIdxs) {
+    qinHit += stern.qin_prob[bankerIdx][li];
+    const od = liveQinOdds[bankerIdx][li];
+    const ev = liveQinEv[bankerIdx][li];
+    if (od !== null) qinOddsVals.push(od);
+    if (ev !== null && ev > qinBestEv) qinBestEv = ev;
+  }
+
+  // QPL (1B + kL): exact any-hit probability AND expected winning ticket sum (multiple pairs can hit in same top-3!)
+  let qplAnyHit = 0;
+  let qplExpectedHits = 0;
+  const qplOddsVals: number[] = [];
+  let qplBestEv = 0;
+  for (const li of legIdxs) {
+    qplExpectedHits += stern.qpl_prob[bankerIdx][li];
+    const od = liveQplOdds[bankerIdx][li];
+    const ev = liveQplEv[bankerIdx][li];
+    if (od !== null) qplOddsVals.push(od);
+    if (ev !== null && ev > qplBestEv) qplBestEv = ev;
+  }
+
+  // FCT (1B -> kL)
+  let fctHit = 0;
+  const fctOddsVals: number[] = [];
+  let fctBestEv = 0;
+  for (const li of legIdxs) {
+    fctHit += stern.fct_prob[bankerIdx][li];
+    const od = liveFctOdds[bankerIdx][li];
+    const ev = liveFctEv[bankerIdx][li];
+    if (od !== null) fctOddsVals.push(od);
+    if (ev !== null && ev > fctBestEv) fctBestEv = ev;
+  }
+
+  // Exact Top-3 sums for QPL any-hit, TRI (1B + kL), TCE (1B first + kL)
+  let triHit = 0;
+  let tceFirstHit = 0;
+  for (let i = 0; i < n; i++) {
+    const d2 = Math.max(sumL2 - pL2[i], 1e-12);
+    for (let j = 0; j < n; j++) {
+      if (j === i) continue;
+      const pIj = pList[i] * (pL2[j] / d2);
+      const d3 = Math.max(sumL3 - pL3[i] - pL3[j], 1e-12);
+      for (let m = 0; m < n; m++) {
+        if (m === i || m === j) continue;
+        const hasB = i === bankerIdx || j === bankerIdx || m === bankerIdx;
+        if (!hasB) continue;
+        let legHits = 0;
+        if (legSet.has(i)) legHits++;
+        if (legSet.has(j)) legHits++;
+        if (legSet.has(m)) legHits++;
+        if (legHits === 0) continue;
+        const pIjk = pIj * (pL3[m] / d3);
+        qplAnyHit += pIjk;
+        if (legHits >= 2) {
+          triHit += pIjk;
+          if (i === bankerIdx) tceFirstHit += pIjk;
+        }
+      }
+    }
+  }
+
+  // Exact Top-4 sums for FF (C(k,3)) & QTT (1B first + k*(k-1)*(k-2))
+  let ffHit = 0;
+  let qttFirstHit = 0;
+  const ffCombos = k >= 3 ? (k * (k - 1) * (k - 2)) / 6 : 0;
+  const qttCombos = k >= 3 ? k * (k - 1) * (k - 2) : 0;
+  if (k >= 3) {
+    for (let a = 0; a < k; a++) {
+      const la = legIdxs[a];
+      for (let b = 0; b < k; b++) {
+        if (b === a) continue;
+        const lb = legIdxs[b];
+        for (let c = 0; c < k; c++) {
+          if (c === a || c === b) continue;
+          const lc = legIdxs[c];
+          // QTT: banker 1st, then (la, lb, lc)
+          qttFirstHit += exactOrder4Prob(pList, pL2, sumL2, pL3, sumL3, pL4, sumL4, bankerIdx, la, lb, lc);
+          // FF: compute each unordered 4-set once (a < b < c)
+          if (a < b && b < c) {
+            const set4 = [bankerIdx, la, lb, lc];
+            for (let p0 = 0; p0 < 4; p0++) {
+              for (let p1 = 0; p1 < 4; p1++) {
+                if (p1 === p0) continue;
+                for (let p2 = 0; p2 < 4; p2++) {
+                  if (p2 === p0 || p2 === p1) continue;
+                  const p3 = 6 - p0 - p1 - p2;
+                  ffHit += exactOrder4Prob(
+                    pList,
+                    pL2,
+                    sumL2,
+                    pL3,
+                    sumL3,
+                    pL4,
+                    sumL4,
+                    set4[p0],
+                    set4[p1],
+                    set4[p2],
+                    set4[p3],
+                  );
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+
+  const triCombos = k >= 2 ? (k * (k - 1)) / 2 : 0;
+  const tceCombos = k >= 2 ? k * (k - 1) : 0;
+  const avg = (arr: number[]) => (arr.length > 0 ? roundTo(arr.reduce((x, y) => x + y, 0) / arr.length, 2) : null);
+
+  return {
+    QIN: {
+      combos: k,
+      hit_prob: roundTo(clamp(qinHit, 0, 1), 4),
+      min_avg_odds_plus5: qinHit > 1e-6 ? roundTo((1.05 * k) / qinHit, 1) : null,
+      live_avg_odds: avg(qinOddsVals),
+      best_live_ev: roundTo(qinBestEv, 4),
+      takeout_pct: 17.5,
+    },
+    QPL: {
+      combos: k,
+      hit_prob: roundTo(clamp(qplAnyHit, 0, 1), 4),
+      min_avg_odds_plus5: qplExpectedHits > 1e-6 ? roundTo((1.05 * k) / qplExpectedHits, 1) : null,
+      live_avg_odds: avg(qplOddsVals),
+      best_live_ev: roundTo(qplBestEv, 4),
+      takeout_pct: 17.5,
+    },
+    FCT: {
+      combos: k,
+      hit_prob: roundTo(clamp(fctHit, 0, 1), 4),
+      min_avg_odds_plus5: fctHit > 1e-6 ? roundTo((1.05 * k) / fctHit, 1) : null,
+      live_avg_odds: avg(fctOddsVals),
+      best_live_ev: roundTo(fctBestEv, 4),
+      takeout_pct: 19.5,
+    },
+    TRI: {
+      combos: triCombos,
+      hit_prob: roundTo(clamp(triHit, 0, 1), 4),
+      breakeven_10: triHit > 1e-6 ? Math.round((10 * triCombos) / triHit) : null,
+      target_plus5_10: triHit > 1e-6 ? Math.round((10.5 * triCombos) / triHit) : null,
+      takeout_pct: 23.0,
+    },
+    TCE: {
+      combos: tceCombos,
+      hit_prob: roundTo(clamp(tceFirstHit, 0, 1), 4),
+      breakeven_10: tceFirstHit > 1e-6 ? Math.round((10 * tceCombos) / tceFirstHit) : null,
+      target_plus5_10: tceFirstHit > 1e-6 ? Math.round((10.5 * tceCombos) / tceFirstHit) : null,
+      takeout_pct: 25.0,
+    },
+    FF: {
+      combos: ffCombos,
+      hit_prob: roundTo(clamp(ffHit, 0, 1), 4),
+      breakeven_10: ffHit > 1e-6 ? Math.round((10 * ffCombos) / ffHit) : null,
+      target_plus5_10: ffHit > 1e-6 ? Math.round((10.5 * ffCombos) / ffHit) : null,
+      takeout_pct: 25.0,
+    },
+    QTT: {
+      combos: qttCombos,
+      hit_prob: roundTo(clamp(qttFirstHit, 0, 1), 4),
+      breakeven_10: qttFirstHit > 1e-6 ? Math.round((10 * qttCombos) / qttFirstHit) : null,
+      target_plus5_10: qttFirstHit > 1e-6 ? Math.round((10.5 * qttCombos) / qttFirstHit) : null,
+      takeout_pct: 25.5,
+    },
+  };
+}
+
+function calcTrioHitProb(
+  pList: number[],
+  bankerIdx: number,
+  legIdxs: number[],
+): number {
+  const n = pList.length;
+  const legSet = new Set(legIdxs);
+  const pL2 = pList.map((p) => Math.pow(Math.max(p, 1e-9), STERN_L2));
+  const sumL2 = pL2.reduce((a, b) => a + b, 0);
+  const pL3 = pList.map((p) => Math.pow(Math.max(p, 1e-9), STERN_L3));
+  const sumL3 = pL3.reduce((a, b) => a + b, 0);
+  let hit = 0;
+  for (let i = 0; i < n; i++) {
+    const d2 = Math.max(sumL2 - pL2[i], 1e-12);
+    for (let j = 0; j < n; j++) {
+      if (j === i) continue;
+      const pIj = pList[i] * (pL2[j] / d2);
+      const d3 = Math.max(sumL3 - pL3[i] - pL3[j], 1e-12);
+      for (let m = 0; m < n; m++) {
+        if (m === i || m === j) continue;
+        if (i !== bankerIdx && j !== bankerIdx && m !== bankerIdx) continue;
+        let legHits = 0;
+        if (legSet.has(i)) legHits++;
+        if (legSet.has(j)) legHits++;
+        if (legSet.has(m)) legHits++;
+        if (legHits >= 2) hit += pIj * (pL3[m] / d3);
+      }
+    }
+  }
+  return clamp(hit, 0, 1);
 }
 
 function fractionalKelly(prob: number, odds: number, mult: number, cap = 0.03): number {
@@ -256,6 +512,8 @@ export function evaluateMeeting(
   config: MeetingConfig,
   overlays: OverlayMap = {},
 ) {
+  const pFinalsByRace: Record<number, number[]> = {};
+  const qinByRace: Record<number, number[][]> = {};
   const evaluatedRaces = rawMeeting.races.map((rawRace) => {
     const bias = config.intraday_bias[rawRace.surface] ?? { theta_rail: 0, theta_pace: 0 };
     const runnersCopy: RawRunner[] = rawRace.runners.map((r) => {
@@ -463,18 +721,24 @@ export function evaluateMeeting(
       stage1[i].p_top2 = sternFinal.p_top2[i];
       stage1[i].p_top3 = sternFinal.p_top3[i];
       stage1[i].p_place = sternFinal.p_top3[i];
+      const po = stage1[i].place_odds;
+      stage1[i].place_ev = po !== null && po > 0 ? roundTo(sternFinal.p_top3[i] * po, 4) : null;
     }
 
     const horseNos = stage1.map((r) => r.horse_no);
     const realQin = rawRace.real_qin_odds ?? {};
+    const realQpl = rawRace.real_qpl_odds ?? {};
     const realFct = rawRace.real_fct_odds ?? {};
     const hasRealQin = Object.keys(realQin).length > 0;
+    const hasRealQpl = Object.keys(realQpl).length > 0;
     const hasRealFct = Object.keys(realFct).length > 0;
     const noiseSeed = rawRace.race_no * 17;
 
     const liveQinOdds: Array<Array<number | null>> = Array.from({ length: n }, () => Array(n).fill(null));
+    const liveQplOdds: Array<Array<number | null>> = Array.from({ length: n }, () => Array(n).fill(null));
     const liveFctOdds: Array<Array<number | null>> = Array.from({ length: n }, () => Array(n).fill(null));
     const liveQinEv: Array<Array<number | null>> = Array.from({ length: n }, () => Array(n).fill(null));
+    const liveQplEv: Array<Array<number | null>> = Array.from({ length: n }, () => Array(n).fill(null));
     const liveFctEv: Array<Array<number | null>> = Array.from({ length: n }, () => Array(n).fill(null));
 
     for (let i = 0; i < n; i++) {
@@ -496,6 +760,21 @@ export function evaluateMeeting(
           const qo = roundTo(clamp((0.825 / sternPub.qin_prob[i][j]) * qSkew, 1.5, 499), 1);
           liveQinOdds[i][j] = qo;
           liveQinEv[i][j] = roundTo(sternFinal.qin_prob[i][j] * qo, 4);
+        }
+
+        if (hasRealQpl) {
+          const qp = realQpl[`${aNo}-${bNo}`];
+          if (qp !== undefined && qp > 0) {
+            liveQplOdds[i][j] = roundTo(qp, 1);
+            liveQplEv[i][j] = roundTo(sternFinal.qpl_prob[i][j] * qp, 4);
+          }
+        } else if (sternPub.qpl_prob[i][j] > 1e-6) {
+          const a = Math.min(i, j);
+          const b = Math.max(i, j);
+          const qpSkew = 1 + (((a * 19 + b * 37 + noiseSeed) % 25) - 12) * 0.010;
+          const qp = roundTo(clamp((0.825 / sternPub.qpl_prob[i][j]) * qpSkew, 1.2, 199), 1);
+          liveQplOdds[i][j] = qp;
+          liveQplEv[i][j] = roundTo(sternFinal.qpl_prob[i][j] * qp, 4);
         }
 
         if (hasRealFct) {
@@ -786,15 +1065,53 @@ export function evaluateMeeting(
       runners: stage1,
       exotic_matrix: {
         horse_nos: horseNos,
-        odds_source: hasRealQin || hasRealFct ? "HKJC_LIVE" : "SYNTHETIC",
+        odds_source: hasRealQin || hasRealQpl || hasRealFct ? "HKJC_LIVE" : "SYNTHETIC",
         qin_prob: sternFinal.qin_prob.map((row) => row.map((x) => roundTo(x, 6))),
+        qpl_prob: sternFinal.qpl_prob.map((row) => row.map((x) => roundTo(x, 6))),
         fct_prob: sternFinal.fct_prob.map((row) => row.map((x) => roundTo(x, 6))),
         live_qin_odds: liveQinOdds,
+        live_qpl_odds: liveQplOdds,
         live_fct_odds: liveFctOdds,
         live_qin_ev: liveQinEv,
+        live_qpl_ev: liveQplEv,
         live_fct_ev: liveFctEv,
         stern_params: { l2: STERN_L2, l3: STERN_L3, l4: STERN_L4 },
       },
+      deployment: (() => {
+        pFinalsByRace[rawRace.race_no] = pFinals;
+        qinByRace[rawRace.race_no] = sternFinal.qin_prob;
+        const rankedByP = stage1
+          .map((r, idx) => ({ r, idx, pf: pFinals[idx] }))
+          .sort((a, b) => b.pf - a.pf);
+        const banker = rankedByP[0];
+        const legs = stage1
+          .map((r, idx) => ({
+            r,
+            idx,
+            score: pFinals[idx] * (1 + 0.12 * clamp(r.expected_value - 1, -0.25, 0.35)),
+          }))
+          .filter((x) => x.r.horse_no !== banker.r.horse_no)
+          .sort((a, b) => b.score - a.score)
+          .slice(0, Math.min(4, Math.max(0, stage1.length - 1)));
+        const pools = computePoolStats(
+          pFinals,
+          sternFinal,
+          liveQinOdds,
+          liveQplOdds,
+          liveFctOdds,
+          liveQinEv,
+          liveQplEv,
+          liveFctEv,
+          banker.idx,
+          legs.map((x) => x.idx),
+        );
+        return {
+          banker_no: banker.r.horse_no,
+          leg_nos: legs.map((x) => x.r.horse_no),
+          value_banker_no: fadeFav && valueAnchor ? valueAnchor.horse_no : null,
+          pools,
+        };
+      })(),
     };
   });
 
@@ -817,8 +1134,307 @@ export function evaluateMeeting(
   }
   const finalDailyArmed = evaluatedRaces.reduce((a, r) => a + r.strategy.total_armed_stake_hkd, 0);
 
+  // Full-meeting multi-race deployment (Six Up, Triple Trio, Double Trio, Treble, Doubles, Value Watchlist)
+  const raceMap = new Map(evaluatedRaces.map((r) => [r.race_no, r]));
+  const allRaceNos = evaluatedRaces.map((r) => r.race_no).sort((a, b) => a - b);
+  const rawSched = rawMeeting.pool_schedule;
+  const nRaces = allRaceNos.length;
+  const schedule = {
+    source: rawSched?.source ?? ("DERIVED" as const),
+    six_up: rawSched?.six_up?.length
+      ? rawSched.six_up.filter((no) => raceMap.has(no))
+      : nRaces >= 6
+      ? allRaceNos.slice(-6)
+      : [...allRaceNos],
+    triple_trio: rawSched?.triple_trio?.length
+      ? rawSched.triple_trio.filter((no) => raceMap.has(no))
+      : nRaces >= 11
+      ? [5, 6, 7]
+      : nRaces >= 8
+      ? [4, 5, 6]
+      : allRaceNos.slice(-3),
+    double_trio: rawSched?.double_trio?.length
+      ? rawSched.double_trio.map((p) => p.filter((no) => raceMap.has(no))).filter((p) => p.length === 2)
+      : nRaces >= 6
+      ? Array.from({ length: Math.floor((nRaces - 2) / 2) }, (_, idx) => [
+          allRaceNos[1 + idx * 2],
+          allRaceNos[2 + idx * 2],
+        ])
+      : nRaces >= 2
+      ? [allRaceNos.slice(-2)]
+      : [],
+    treble: rawSched?.treble?.length
+      ? rawSched.treble.map((p) => p.filter((no) => raceMap.has(no))).filter((p) => p.length === 3)
+      : nRaces >= 9
+      ? [allRaceNos.slice(2, 5), allRaceNos.slice(-3)]
+      : nRaces >= 3
+      ? [allRaceNos.slice(-3)]
+      : [],
+    doubles: allRaceNos.slice(0, -1).map((no, i) => [no, allRaceNos[i + 1]]),
+  };
+
+  const toPick = (r: (typeof evaluatedRaces)[number]["runners"][number]) => ({
+    horse_no: r.horse_no,
+    horse_name: r.horse_name,
+    horse_name_zh: r.horse_name_zh,
+    tote_odds: r.tote_odds,
+    place_odds: r.place_odds ?? null,
+    p_final: r.p_final,
+    p_top2: r.p_top2,
+    p_top3: r.p_top3,
+    expected_value: r.expected_value,
+    is_faded_fav: r.tags.includes("FADED_FAV"),
+  });
+
+  // Six Up (尾六場, 前兩名即過關)
+  const sixUpLegs = schedule.six_up.map((no, idx) => {
+    const race = raceMap.get(no)!;
+    const byTop2 = [...race.runners].sort((a, b) => b.p_top2 - a.p_top2);
+    const banker = byTop2[0];
+    const backup = byTop2[1] ?? byTop2[0];
+    const darkHorse =
+      [...race.runners]
+        .filter((u) => u.horse_no !== banker.horse_no && u.horse_no !== backup.horse_no && u.p_top2 >= 0.12)
+        .sort((a, b) => b.expected_value - a.expected_value)[0] ??
+      byTop2[2] ??
+      null;
+    const bIdx = race.runners.findIndex((u) => u.horse_no === banker.horse_no);
+    const kIdx = race.runners.findIndex((u) => u.horse_no === backup.horse_no);
+    const qinM = qinByRace[no];
+    const overlap = bIdx !== kIdx && qinM ? qinM[bIdx][kIdx] : 0;
+    const pairHit = banker.horse_no === backup.horse_no ? banker.p_top2 : clamp(banker.p_top2 + backup.p_top2 - overlap, 0, 1);
+    const isSingle = banker.p_top2 >= 0.44;
+    const compactPicks = isSingle || banker.horse_no === backup.horse_no ? [banker.horse_no] : [banker.horse_no, backup.horse_no];
+    return {
+      leg_no: idx + 1,
+      race_no: no,
+      race_name_zh: race.race_name_zh,
+      race_name: race.race_name,
+      distance: race.distance,
+      surface: race.surface,
+      rail_config: race.rail_config,
+      post_time_hkt: race.post_time_hkt,
+      banker: toPick(banker),
+      backup: toPick(backup),
+      dark_horse: darkHorse ? toPick(darkHorse) : null,
+      pair_top2_prob: roundTo(pairHit, 4),
+      compact_pick_nos: compactPicks,
+      compact_hit_prob: roundTo(compactPicks.length === 1 ? banker.p_top2 : pairHit, 4),
+    };
+  });
+  // Ensure compact mode narrows at least the 2 strongest legs on 4+ leg cards
+  const singleCount = sixUpLegs.filter((l) => l.compact_pick_nos.length === 1).length;
+  if (singleCount < 2 && sixUpLegs.length >= 4) {
+    const top2Strongest = [...sixUpLegs]
+      .sort((a, b) => b.banker.p_top2 - a.banker.p_top2)
+      .slice(0, 2);
+    for (const leg of top2Strongest) {
+      leg.compact_pick_nos = [leg.banker.horse_no];
+      leg.compact_hit_prob = roundTo(leg.banker.p_top2, 4);
+    }
+  }
+  const compactCombos = sixUpLegs.reduce((acc, l) => acc * l.compact_pick_nos.length, 1);
+  const compactFlexiUnit = compactCombos >= 50 ? 2 : 10;
+  const compactHit = sixUpLegs.reduce((acc, l) => acc * l.compact_hit_prob, 1);
+  const stdCombos = sixUpLegs.reduce((acc, l) => acc * (l.banker.horse_no === l.backup.horse_no ? 1 : 2), 1);
+  const stdFlexiTotal = Math.max(100, stdCombos * 2);
+  const stdHit = sixUpLegs.reduce((acc, l) => acc * l.pair_top2_prob, 1);
+
+  // Triple Trio (3T) — official legs, 1 Banker + 4 Legs per leg
+  const ttLegs = schedule.triple_trio.map((no, idx) => {
+    const race = raceMap.get(no)!;
+    const byTop3 = [...race.runners].sort((a, b) => b.p_top3 - a.p_top3);
+    const banker = byTop3[0];
+    const legRunners = byTop3.slice(1, Math.min(5, byTop3.length));
+    const bIdx = race.runners.findIndex((u) => u.horse_no === banker.horse_no);
+    const lIdxs = legRunners.map((lr) => race.runners.findIndex((u) => u.horse_no === lr.horse_no));
+    const legHit = lIdxs.length >= 2 ? calcTrioHitProb(pFinalsByRace[no], bIdx, lIdxs) : 0;
+    const legCombos = lIdxs.length >= 2 ? (lIdxs.length * (lIdxs.length - 1)) / 2 : 0;
+    return {
+      leg_no: idx + 1,
+      race_no: no,
+      race_name_zh: race.race_name_zh,
+      race_name: race.race_name,
+      class_zh: race.class_zh,
+      class: race.class,
+      distance: race.distance,
+      surface: race.surface,
+      rail_config: race.rail_config,
+      post_time_hkt: race.post_time_hkt,
+      banker: toPick(banker),
+      legs: legRunners.map(toPick),
+      combos: legCombos,
+      trio_hit_prob: roundTo(legHit, 4),
+    };
+  });
+  const ttTotalCombos = ttLegs.reduce((acc, l) => acc * Math.max(1, l.combos), 1);
+  const ttJointHit = ttLegs.reduce((acc, l) => acc * l.trio_hit_prob, 1);
+
+  // Double Trio (孖T)
+  const buildTrioLegQuick = (no: number) => {
+    const race = raceMap.get(no)!;
+    const byTop3 = [...race.runners].sort((a, b) => b.p_top3 - a.p_top3);
+    const banker = byTop3[0];
+    const legRunners = byTop3.slice(1, Math.min(5, byTop3.length));
+    const bIdx = race.runners.findIndex((u) => u.horse_no === banker.horse_no);
+    const lIdxs = legRunners.map((lr) => race.runners.findIndex((u) => u.horse_no === lr.horse_no));
+    const legHit = lIdxs.length >= 2 ? calcTrioHitProb(pFinalsByRace[no], bIdx, lIdxs) : 0;
+    const combos = lIdxs.length >= 2 ? (lIdxs.length * (lIdxs.length - 1)) / 2 : 0;
+    return {
+      race_no: no,
+      race_name_zh: race.race_name_zh,
+      distance: race.distance,
+      surface: race.surface,
+      banker: toPick(banker),
+      legs: legRunners.map(toPick),
+      combos,
+      trio_hit_prob: roundTo(legHit, 4),
+    };
+  };
+  const dtItems = schedule.double_trio.map((pair, idx) => {
+    const legs = pair.map(buildTrioLegQuick);
+    const combos = legs.reduce((a, l) => a * Math.max(1, l.combos), 1);
+    const jointHit = legs.reduce((a, l) => a * l.trio_hit_prob, 1);
+    return {
+      pool_no: idx + 1,
+      races: pair,
+      legs,
+      combos,
+      cost_10_hkd: combos * 10,
+      flexi_unit_hkd: 3,
+      flexi_total_hkd: Math.max(100, combos * 3),
+      joint_hit_prob: roundTo(jointHit, 4),
+      is_top_pick: false,
+    };
+  });
+  if (dtItems.length > 0) {
+    const bestDt = dtItems.reduce((best, cur) => (cur.joint_hit_prob > best.joint_hit_prob ? cur : best), dtItems[0]);
+    bestDt.is_top_pick = true;
+  }
+
+  // Treble (三寶)
+  const trebleItems = schedule.treble.map((tri, idx) => {
+    const legs = tri.map((no) => {
+      const race = raceMap.get(no)!;
+      const top2 = [...race.runners].sort((a, b) => b.p_final - a.p_final).slice(0, 2);
+      const legWinProb = top2.reduce((a, r) => a + r.p_final, 0);
+      return {
+        race_no: no,
+        race_name_zh: race.race_name_zh,
+        distance: race.distance,
+        surface: race.surface,
+        picks: top2.map(toPick),
+        combined_win_prob: roundTo(clamp(legWinProb, 0, 1), 4),
+      };
+    });
+    const combos = legs.reduce((a, l) => a * l.picks.length, 1);
+    const jointWin = legs.reduce((a, l) => a * l.combined_win_prob, 1);
+    return {
+      pool_no: idx + 1,
+      races: tri,
+      legs,
+      combos,
+      cost_10_hkd: combos * 10,
+      joint_win_prob: roundTo(jointWin, 4),
+    };
+  });
+
+  // Doubles (孖寶 — Top 3 + Final Pair)
+  const allDoubles = schedule.doubles.map((pair) => {
+    const legs = pair.map((no) => {
+      const race = raceMap.get(no)!;
+      const top2 = [...race.runners].sort((a, b) => b.p_final - a.p_final).slice(0, 2);
+      const legWinProb = top2.reduce((a, r) => a + r.p_final, 0);
+      return {
+        race_no: no,
+        race_name_zh: race.race_name_zh,
+        distance: race.distance,
+        surface: race.surface,
+        picks: top2.map(toPick),
+        combined_win_prob: roundTo(clamp(legWinProb, 0, 1), 4),
+      };
+    });
+    const combos = legs.reduce((a, l) => a * l.picks.length, 1);
+    const jointWin = legs.reduce((a, l) => a * l.combined_win_prob, 1);
+    return {
+      races: pair,
+      legs,
+      combos,
+      cost_10_hkd: combos * 10,
+      joint_win_prob: roundTo(jointWin, 4),
+      is_final_double: pair[1] === allRaceNos[allRaceNos.length - 1],
+    };
+  });
+  const topDoubles = [...allDoubles].sort((a, b) => b.joint_win_prob - a.joint_win_prob).slice(0, 3);
+  const finalDbl = allDoubles.find((d) => d.is_final_double);
+  if (finalDbl && !topDoubles.some((d) => d.races[0] === finalDbl.races[0] && d.races[1] === finalDbl.races[1])) {
+    topDoubles.push(finalDbl);
+  }
+  topDoubles.sort((a, b) => a.races[0] - b.races[0]);
+
+  // Cross-Card Value Watchlist (Win / Place / Best live QPL partner)
+  const watchlistCandidates: Array<{
+    race_no: number;
+    horse_no: number;
+    horse_name: string;
+    horse_name_zh: string;
+    tote_odds: number;
+    place_odds: number | null;
+    p_final: number;
+    p_place: number;
+    ih_index_v1: number;
+    win_ev: number;
+    place_ev: number | null;
+    best_qpl_partner_no: number | null;
+    best_qpl_odds: number | null;
+    best_qpl_ev: number | null;
+    best_ev: number;
+    verdict: "PLAY" | "WATCH";
+  }> = [];
+
+  for (const race of evaluatedRaces) {
+    const mx = race.exotic_matrix;
+    for (let i = 0; i < race.runners.length; i++) {
+      const r = race.runners[i];
+      let bestQplEv: number | null = null;
+      let bestQplOdds: number | null = null;
+      let bestPartnerNo: number | null = null;
+      for (let j = 0; j < race.runners.length; j++) {
+        if (i === j) continue;
+        const ev = mx.live_qpl_ev[i][j];
+        if (ev !== null && (bestQplEv === null || ev > bestQplEv)) {
+          bestQplEv = ev;
+          bestQplOdds = mx.live_qpl_odds[i][j];
+          bestPartnerNo = mx.horse_nos[j];
+        }
+      }
+      const bestEv = Math.max(r.expected_value, r.place_ev ?? 0);
+      watchlistCandidates.push({
+        race_no: race.race_no,
+        horse_no: r.horse_no,
+        horse_name: r.horse_name,
+        horse_name_zh: r.horse_name_zh,
+        tote_odds: r.tote_odds,
+        place_odds: r.place_odds ?? null,
+        p_final: r.p_final,
+        p_place: r.p_place,
+        ih_index_v1: r.ih_index_v1,
+        win_ev: r.expected_value,
+        place_ev: r.place_ev ?? null,
+        best_qpl_partner_no: bestPartnerNo,
+        best_qpl_odds: bestQplOdds,
+        best_qpl_ev: bestQplEv,
+        best_ev: roundTo(bestEv, 4),
+        verdict: bestEv >= config.min_ev ? "PLAY" : "WATCH",
+      });
+    }
+  }
+  const valueWatchlist = watchlistCandidates
+    .sort((a, b) => b.best_ev - a.best_ev)
+    .slice(0, 10);
+
   return {
-    engine_version: "TurfEdge Quant v2.2 (Cloudflare Edge + Live HKJC + Dynamic Benter)",
+    engine_version: "TurfEdge Quant v2.3 (Cloudflare Edge + Live HKJC + Multi-Pool Deployment)",
     data_mode: rawMeeting.data_mode,
     meeting_date: rawMeeting.meeting_date,
     venue: rawMeeting.venue,
@@ -837,6 +1453,40 @@ export function evaluateMeeting(
       daily_cap_scaled: capApplied,
       cap_scale_factor: roundTo(capScale, 3),
       live_pool_total_hkd: 0,
+    },
+    meeting_deployment: {
+      schedule_source: schedule.source,
+      six_up: {
+        races: schedule.six_up,
+        legs: sixUpLegs,
+        compact: {
+          combos: compactCombos,
+          cost_10_hkd: compactCombos * 10,
+          flexi_unit_hkd: compactFlexiUnit,
+          flexi_total_hkd: compactCombos * compactFlexiUnit,
+          joint_hit_prob: roundTo(compactHit, 5),
+        },
+        standard_2x6: {
+          combos: stdCombos,
+          cost_10_hkd: stdCombos * 10,
+          flexi_unit_hkd: Math.round((stdFlexiTotal / Math.max(stdCombos, 1)) * 100) / 100,
+          flexi_total_hkd: stdFlexiTotal,
+          joint_hit_prob: roundTo(stdHit, 5),
+        },
+      },
+      triple_trio: {
+        races: schedule.triple_trio,
+        legs: ttLegs,
+        total_combos: ttTotalCombos,
+        cost_10_hkd: ttTotalCombos * 10,
+        flexi_unit_hkd: 2,
+        flexi_total_hkd: Math.max(100, ttTotalCombos * 2),
+        joint_hit_prob: roundTo(ttJointHit, 6),
+      },
+      double_trio: dtItems,
+      treble: trebleItems,
+      doubles: topDoubles,
+      value_watchlist: valueWatchlist,
     },
     source_status: rawMeeting.source_status,
     races: evaluatedRaces,

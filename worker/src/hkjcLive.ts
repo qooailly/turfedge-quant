@@ -1,4 +1,4 @@
-import { RawMeeting, RawRace, RawRunner } from "./types";
+import { PoolSchedule, RawMeeting, RawRace, RawRunner } from "./types";
 
 const HKJC_GRAPHQL_URL = "https://info.cld.hkjc.com/graphql/base/";
 const HKJC_RACECARD_ZH_URL = "https://racing.hkjc.com/zh-hk/local/information/racecard";
@@ -130,6 +130,10 @@ interface GqlPoolNode {
 interface GqlPool {
   oddsType?: string;
   lastUpdateTime?: string;
+  leg?: {
+    number?: number;
+    races?: number[];
+  };
   oddsNodes?: GqlPoolNode[];
 }
 
@@ -141,6 +145,91 @@ interface GqlResponse {
   };
 }
 
+function derivePoolSchedule(raceNos: number[]): PoolSchedule {
+  const rs = [...raceNos].sort((a, b) => a - b);
+  const n = rs.length;
+  const sixUp = n >= 6 ? rs.slice(-6) : [...rs];
+  const tt =
+    n >= 11 ? [5, 6, 7] : n >= 8 ? [4, 5, 6] : n >= 3 ? rs.slice(-3) : [...rs];
+  const dt: number[][] = [];
+  if (n >= 6) {
+    for (let i = 1; i < n - 1; i += 2) dt.push([rs[i], rs[i + 1]]);
+  } else if (n >= 2) {
+    dt.push(rs.slice(-2));
+  }
+  const tbl: number[][] = [];
+  if (n >= 9) {
+    tbl.push(rs.slice(2, 5));
+    tbl.push(rs.slice(-3));
+  } else if (n >= 3) {
+    tbl.push(rs.slice(-3));
+  }
+  const doubles: number[][] = [];
+  for (let i = 0; i < n - 1; i++) doubles.push([rs[i], rs[i + 1]]);
+  return {
+    source: "DERIVED",
+    six_up: sixUp,
+    triple_trio: tt,
+    double_trio: dt,
+    treble: tbl,
+    doubles,
+  };
+}
+
+async function fetchPoolScheduleGql(
+  isoDate: string,
+  venue: string,
+  raceNos: number[],
+): Promise<PoolSchedule> {
+  const derived = derivePoolSchedule(raceNos);
+  try {
+    const resp = await fetch(HKJC_GRAPHQL_URL, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "User-Agent": USER_AGENT,
+        Origin: "https://bet.hkjc.com",
+        Referer: "https://bet.hkjc.com/",
+      },
+      body: JSON.stringify({
+        operationName: "racing",
+        query: HORSE_ODDS_QUERY,
+        variables: {
+          date: isoDate,
+          venueCode: venue,
+          oddsTypes: ["TT", "DT", "TBL"],
+        },
+      }),
+    });
+    if (!resp.ok) return derived;
+    const json = (await resp.json()) as GqlResponse;
+    const pools = json.data?.raceMeetings?.[0]?.pmPools ?? [];
+    const ttLegs: number[][] = [];
+    const dtLegs: number[][] = [];
+    const tblLegs: number[][] = [];
+    for (const p of pools) {
+      const lr = (p.leg?.races ?? []).map((x) => Number(x)).filter((x) => Number.isFinite(x));
+      if (lr.length === 0) continue;
+      if (p.oddsType === "TT") ttLegs.push(lr);
+      else if (p.oddsType === "DT") dtLegs.push(lr);
+      else if (p.oddsType === "TBL") tblLegs.push(lr);
+    }
+    if (ttLegs.length > 0 || dtLegs.length > 0 || tblLegs.length > 0) {
+      return {
+        source: "HKJC_LIVE",
+        six_up: derived.six_up,
+        triple_trio: ttLegs[0] ?? derived.triple_trio,
+        double_trio: dtLegs.length > 0 ? dtLegs : derived.double_trio,
+        treble: tblLegs.length > 0 ? tblLegs : derived.treble,
+        doubles: derived.doubles,
+      };
+    }
+  } catch {
+    // Fallback cleanly to derived schedule
+  }
+  return derived;
+}
+
 async function fetchRaceOddsGql(
   isoDate: string,
   venue: string,
@@ -149,6 +238,7 @@ async function fetchRaceOddsGql(
   win: Record<number, number>;
   pla: Record<number, number>;
   qin: Record<string, number>;
+  qpl: Record<string, number>;
   fct: Record<string, number>;
   lastUpdate: string | null;
 }> {
@@ -167,7 +257,7 @@ async function fetchRaceOddsGql(
         date: isoDate,
         venueCode: venue,
         raceNo,
-        oddsTypes: ["WIN", "PLA", "QIN", "FCT"],
+        oddsTypes: ["WIN", "PLA", "QIN", "QPL", "FCT"],
       },
     }),
   });
@@ -179,6 +269,7 @@ async function fetchRaceOddsGql(
   const win: Record<number, number> = {};
   const pla: Record<number, number> = {};
   const qin: Record<string, number> = {};
+  const qpl: Record<string, number> = {};
   const fct: Record<string, number> = {};
   let lastUpdate: string | null = null;
 
@@ -202,12 +293,16 @@ async function fetchRaceOddsGql(
         const a = Math.min(parts[0], parts[1]);
         const b = Math.max(parts[0], parts[1]);
         qin[`${a}-${b}`] = val;
+      } else if (otype === "QPL" && parts.length === 2) {
+        const a = Math.min(parts[0], parts[1]);
+        const b = Math.max(parts[0], parts[1]);
+        qpl[`${a}-${b}`] = val;
       } else if (otype === "FCT" && parts.length === 2) {
         fct[`${parts[0]}>${parts[1]}`] = val;
       }
     }
   }
-  return { win, pla, qin, fct, lastUpdate };
+  return { win, pla, qin, qpl, fct, lastUpdate };
 }
 
 function discoverActiveMeeting(zhHtml: string): {
@@ -667,8 +762,8 @@ export async function fetchLiveHkjcMeeting(betfairConfigured: boolean): Promise<
     };
   };
 
-  // 11 ZH + 11 GraphQL odds + 1 HKO = 23 subrequests total (0 redirects)!
-  const [races, oddsResults, weather] = await Promise.all([
+  // 11 ZH + 11 GraphQL odds + 1 Schedule GQL + 1 HKO = 24 subrequests total (0 redirects)!
+  const [races, oddsResults, poolSchedule, weather] = await Promise.all([
     mapWithConcurrency(raceNos, 4, async (no) => {
       const zhUrl = `${HKJC_RACECARD_ZH_URL}?RaceDate=${slashDate}&Racecourse=${venue}&RaceNo=${no}`;
       const zhHtml = no === 1 ? zhLanding : await fetchText(zhUrl);
@@ -681,6 +776,7 @@ export async function fetchLiveHkjcMeeting(betfairConfigured: boolean): Promise<
         return { status: "rejected", reason };
       }
     }),
+    fetchPoolScheduleGql(isoDate, venue, raceNos),
     fetchHkoWeather(),
   ]);
 
@@ -705,6 +801,7 @@ export async function fetchLiveHkjcMeeting(betfairConfigured: boolean): Promise<
         ];
       }
       if (Object.keys(od.qin).length > 0) race.real_qin_odds = od.qin;
+      if (Object.keys(od.qpl).length > 0) race.real_qpl_odds = od.qpl;
       if (Object.keys(od.fct).length > 0) race.real_fct_odds = od.fct;
       if (od.lastUpdate) race.odds_last_update = od.lastUpdate;
       oddsOk++;
@@ -719,6 +816,7 @@ export async function fetchLiveHkjcMeeting(betfairConfigured: boolean): Promise<
     venue,
     venue_zh: venue === "ST" ? "沙田" : "跑馬地",
     rail_summary: rails.join(" + "),
+    pool_schedule: poolSchedule,
     last_synced_at: new Date().toISOString(),
     telemetry: {
       going: races[0]?.going ?? "GOOD",
@@ -742,8 +840,8 @@ export async function fetchLiveHkjcMeeting(betfairConfigured: boolean): Promise<
       },
       hkjc_graphql_odds: {
         status: oddsOk > 0 ? "Live" : "Unavailable",
-        detail_zh: `HKJC GraphQL 即時彩池（WIN / PLA / QIN / FCT）：${oddsOk}/${races.length} 場連線成功`,
-        detail_en: `HKJC GraphQL live pools (WIN/PLA/QIN/FCT): ${oddsOk}/${races.length} races live`,
+        detail_zh: `HKJC GraphQL 即時彩池（WIN / PLA / QIN / QPL / FCT ＋ 3T/孖T/三寶賽程）：${oddsOk}/${races.length} 場連線成功`,
+        detail_en: `HKJC GraphQL live pools (WIN/PLA/QIN/QPL/FCT + TT/DT/TBL schedule): ${oddsOk}/${races.length} races live`,
       },
       betfair_exchange: {
         status: betfairConfigured ? "Live API" : "Not Configured",
@@ -794,6 +892,7 @@ export async function refreshMeetingOddsOnly(rawMeeting: RawMeeting): Promise<{
       if (od.pla[r.horse_no] !== undefined) r.place_odds = od.pla[r.horse_no];
     }
     if (Object.keys(od.qin).length > 0) race.real_qin_odds = od.qin;
+    if (Object.keys(od.qpl).length > 0) race.real_qpl_odds = od.qpl;
     if (Object.keys(od.fct).length > 0) race.real_fct_odds = od.fct;
     if (od.lastUpdate) race.odds_last_update = od.lastUpdate;
     racesRefreshed++;
@@ -913,6 +1012,7 @@ export function buildFallbackMeeting(reason: string): RawMeeting {
     venue: "ST",
     venue_zh: "沙田",
     rail_summary: "C+3",
+    pool_schedule: derivePoolSchedule(races.map((r) => r.race_no)),
     last_synced_at: new Date().toISOString(),
     telemetry: {
       going: "GOOD",

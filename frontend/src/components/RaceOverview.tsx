@@ -25,6 +25,7 @@ interface RaceOverviewProps {
   lang: Lang;
   onLockT2m: (raceNo: number) => void;
   locking: boolean;
+  onOpenBetBuilder?: () => void;
 }
 
 type SortKey = 'horse_no' | 'draw' | 'ih_index_v1' | 'p_model' | 'p_public' | 'p_final' | 'p_place' | 'tote_odds' | 'expected_value';
@@ -148,6 +149,7 @@ export const RaceOverview: React.FC<RaceOverviewProps> = ({
   lang,
   onLockT2m,
   locking,
+  onOpenBetBuilder,
 }) => {
   const [sortKey, setSortKey] = useState<SortKey>('p_final');
   const [sortDir, setSortDir] = useState<'asc' | 'desc'>('desc');
@@ -248,16 +250,27 @@ export const RaceOverview: React.FC<RaceOverviewProps> = ({
               </span>
             </h2>
 
-            <button
-              id="lock-t2m-btn"
-              type="button"
-              className="btn btn-primary no-print"
-              onClick={() => onLockT2m(race.race_no)}
-              disabled={locking}
-            >
-              <Lock size={12} />
-              <span>{locking ? t(lang, '寫入中…', 'Locking…') : t(lang, '鎖定 T-2m 寫入帳本', 'Lock T-2m to Ledger')}</span>
-            </button>
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
+              {onOpenBetBuilder && (
+                <button
+                  type="button"
+                  className="btn no-print"
+                  onClick={onOpenBetBuilder}
+                >
+                  <span>{t(lang, '全彩池投注部署 →', 'Bet Builder →')}</span>
+                </button>
+              )}
+              <button
+                id="lock-t2m-btn"
+                type="button"
+                className="btn btn-primary no-print"
+                onClick={() => onLockT2m(race.race_no)}
+                disabled={locking}
+              >
+                <Lock size={12} />
+                <span>{locking ? t(lang, '寫入中…', 'Locking…') : t(lang, '鎖定 T-2m 寫入帳本', 'Lock T-2m to Ledger')}</span>
+              </button>
+            </div>
           </div>
 
           <div className="panel-body">

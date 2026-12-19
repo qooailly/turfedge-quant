@@ -18,7 +18,7 @@ interface ExecutionContext {
   passThroughOnException(): void;
 }
 
-const RAW_MEETING_CACHE_URL = "https://turfedge-internal.cache/raw-meeting-v2";
+const RAW_MEETING_CACHE_URL = "https://turfedge-internal.cache/raw-meeting-v3";
 const BACKTEST_CACHE_KEY = "https://turfedge-internal.cache/backtest-v1";
 const MEETING_CACHE_TTL_S = 60;
 

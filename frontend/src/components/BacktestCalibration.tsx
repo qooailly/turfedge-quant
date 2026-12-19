@@ -47,7 +47,15 @@ const EquityChart: React.FC<{ data: BacktestResponse['equity_curve']; lang: Lang
       <polyline fill="none" stroke="var(--accent-emerald)" strokeWidth="2.4" points={tePts} />
       <polyline fill="none" stroke="var(--accent-coral)" strokeWidth="2" strokeDasharray="5 3" points={trPts} />
       {[0, Math.floor(data.length / 2), data.length - 1].map((idx) => (
-        <text key={idx} x={xOf(idx)} y={h - 8} textAnchor="middle" fontSize="9.5" fill="var(--text-muted)" className="mono">
+        <text
+          key={idx}
+          x={xOf(idx)}
+          y={h - 8}
+          textAnchor={idx === 0 ? 'start' : idx === data.length - 1 ? 'end' : 'middle'}
+          fontSize="9.5"
+          fill="var(--text-muted)"
+          className="mono"
+        >
           #{data[idx].race_idx} ({data[idx].race_date.slice(0, 7)})
         </text>
       ))}

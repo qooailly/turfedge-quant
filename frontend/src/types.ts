@@ -72,6 +72,7 @@ export interface Runner {
   p_top2: number;
   p_top3: number;
   p_place: number;
+  place_ev?: number | null;
   fair_win_odds: number;
   tote_odds: number;
   place_odds?: number | null;
@@ -231,13 +232,167 @@ export interface RaceData {
     horse_nos: number[];
     odds_source?: 'HKJC_LIVE' | 'SYNTHETIC';
     qin_prob: number[][];
+    qpl_prob?: number[][];
     fct_prob: number[][];
     live_qin_odds: (number | null)[][];
+    live_qpl_odds?: (number | null)[][];
     live_fct_odds: (number | null)[][];
     live_qin_ev: (number | null)[][];
+    live_qpl_ev?: (number | null)[][];
     live_fct_ev: (number | null)[][];
     stern_params: { l2: number; l3: number; l4: number };
   };
+  deployment?: RaceDeployment;
+}
+
+export type ExoticPoolCode = 'QIN' | 'QPL' | 'FCT' | 'TRI' | 'TCE' | 'FF' | 'QTT';
+
+export interface PoolDeploymentStat {
+  combos: number;
+  hit_prob: number;
+  min_avg_odds_plus5?: number | null;
+  live_avg_odds?: number | null;
+  best_live_ev?: number;
+  breakeven_10?: number | null;
+  target_plus5_10?: number | null;
+  takeout_pct: number;
+}
+
+export interface RaceDeployment {
+  banker_no: number;
+  leg_nos: number[];
+  value_banker_no: number | null;
+  pools: Record<ExoticPoolCode, PoolDeploymentStat>;
+}
+
+export interface DeploymentPick {
+  horse_no: number;
+  horse_name: string;
+  horse_name_zh: string;
+  tote_odds: number;
+  place_odds: number | null;
+  p_final: number;
+  p_top2: number;
+  p_top3: number;
+  expected_value: number;
+  is_faded_fav: boolean;
+}
+
+export interface TrioLegDeployment {
+  leg_no?: number;
+  race_no: number;
+  race_name_zh: string;
+  race_name?: string;
+  class_zh?: string;
+  class?: string;
+  distance: number;
+  surface: 'Turf' | 'AWT';
+  rail_config?: string;
+  post_time_hkt?: string;
+  banker: DeploymentPick;
+  legs: DeploymentPick[];
+  combos: number;
+  trio_hit_prob: number;
+}
+
+export interface WinLegDeployment {
+  race_no: number;
+  race_name_zh: string;
+  distance: number;
+  surface: 'Turf' | 'AWT';
+  picks: DeploymentPick[];
+  combined_win_prob: number;
+}
+
+export interface MeetingDeployment {
+  schedule_source: 'HKJC_LIVE' | 'DERIVED';
+  six_up: {
+    races: number[];
+    legs: Array<{
+      leg_no: number;
+      race_no: number;
+      race_name_zh: string;
+      race_name: string;
+      distance: number;
+      surface: 'Turf' | 'AWT';
+      rail_config: string;
+      post_time_hkt: string;
+      banker: DeploymentPick;
+      backup: DeploymentPick;
+      dark_horse: DeploymentPick | null;
+      pair_top2_prob: number;
+      compact_pick_nos: number[];
+      compact_hit_prob: number;
+    }>;
+    compact: {
+      combos: number;
+      cost_10_hkd: number;
+      flexi_unit_hkd: number;
+      flexi_total_hkd: number;
+      joint_hit_prob: number;
+    };
+    standard_2x6: {
+      combos: number;
+      cost_10_hkd: number;
+      flexi_unit_hkd: number;
+      flexi_total_hkd: number;
+      joint_hit_prob: number;
+    };
+  };
+  triple_trio: {
+    races: number[];
+    legs: TrioLegDeployment[];
+    total_combos: number;
+    cost_10_hkd: number;
+    flexi_unit_hkd: number;
+    flexi_total_hkd: number;
+    joint_hit_prob: number;
+  };
+  double_trio: Array<{
+    pool_no: number;
+    races: number[];
+    legs: TrioLegDeployment[];
+    combos: number;
+    cost_10_hkd: number;
+    flexi_unit_hkd: number;
+    flexi_total_hkd: number;
+    joint_hit_prob: number;
+    is_top_pick: boolean;
+  }>;
+  treble: Array<{
+    pool_no: number;
+    races: number[];
+    legs: WinLegDeployment[];
+    combos: number;
+    cost_10_hkd: number;
+    joint_win_prob: number;
+  }>;
+  doubles: Array<{
+    races: number[];
+    legs: WinLegDeployment[];
+    combos: number;
+    cost_10_hkd: number;
+    joint_win_prob: number;
+    is_final_double: boolean;
+  }>;
+  value_watchlist: Array<{
+    race_no: number;
+    horse_no: number;
+    horse_name: string;
+    horse_name_zh: string;
+    tote_odds: number;
+    place_odds: number | null;
+    p_final: number;
+    p_place: number;
+    ih_index_v1: number;
+    win_ev: number;
+    place_ev: number | null;
+    best_qpl_partner_no: number | null;
+    best_qpl_odds: number | null;
+    best_qpl_ev: number | null;
+    best_ev: number;
+    verdict: 'PLAY' | 'WATCH';
+  }>;
 }
 
 export interface MeetingResponse {
@@ -282,6 +437,7 @@ export interface MeetingResponse {
     cap_scale_factor: number;
     live_pool_total_hkd?: number;
   };
+  meeting_deployment?: MeetingDeployment;
   source_status: Record<
     string,
     {

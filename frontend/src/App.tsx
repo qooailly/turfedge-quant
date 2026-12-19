@@ -26,7 +26,7 @@ import {
 
 // Code-split secondary views into separate chunks
 const SpeedMapView = lazy(() => import('./components/SpeedMapView'));
-const EvMatrixView = lazy(() => import('./components/EvMatrixView'));
+const BetBuilderView = lazy(() => import('./components/BetBuilderView'));
 const ExecutiveSummary = lazy(() => import('./components/ExecutiveSummary'));
 const BacktestCalibration = lazy(() => import('./components/BacktestCalibration'));
 const AuditLedger = lazy(() => import('./components/AuditLedger'));
@@ -325,7 +325,7 @@ export const App: React.FC = () => {
                     className={`subtab ${raceSubTab === 'evmatrix' ? 'active' : ''}`}
                     onClick={() => setRaceSubTab('evmatrix')}
                   >
-                    {t(lang, '連贏 / 二重彩 EV 矩陣', 'EV Matrix & Cap')}
+                    {t(lang, '投注部署 & EV 矩陣', 'Bet Builder & EV')}
                   </button>
                 </div>
 
@@ -350,6 +350,7 @@ export const App: React.FC = () => {
                   lang={lang}
                   onLockT2m={handleLockT2m}
                   locking={locking}
+                  onOpenBetBuilder={() => setRaceSubTab('evmatrix')}
                 />
               )}
 
@@ -366,12 +367,13 @@ export const App: React.FC = () => {
 
               {raceSubTab === 'evmatrix' && (
                 <Suspense fallback={lazyFallback}>
-                  <EvMatrixView
+                  <BetBuilderView
                     race={activeRace}
                     params={params}
                     onParamsChange={handleParamsChange}
                     totalDailyArmed={meeting.meeting_summary.total_armed_stake_hkd}
                     lang={lang}
+                    onToast={showToast}
                   />
                 </Suspense>
               )}
@@ -391,6 +393,12 @@ export const App: React.FC = () => {
                     setSection('race');
                     setRaceSubTab('overview');
                   }}
+                  onOpenBetBuilder={(no) => {
+                    setSelectedRaceNo(no);
+                    setSection('race');
+                    setRaceSubTab('evmatrix');
+                  }}
+                  onToast={showToast}
                 />
               </Suspense>
             </div>

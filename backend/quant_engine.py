@@ -398,10 +398,11 @@ def compute_decaying_stern(
     l2: float = STERN_L2,
     l3: float = STERN_L3,
 ) -> Dict[str, Any]:
-    """Exact pairwise Forecast, Quinella, Top-2, and Top-3 under Decaying Stern."""
+    """Exact pairwise Forecast, Quinella, Quinella Place, Top-2, and Top-3 under Decaying Stern."""
     n = len(p_list)
     fct_prob = [[0.0] * n for _ in range(n)]
     qin_prob = [[0.0] * n for _ in range(n)]
+    qpl_prob = [[0.0] * n for _ in range(n)]
     p_top2 = [0.0] * n
     p_top3 = [0.0] * n
 
@@ -420,15 +421,19 @@ def compute_decaying_stern(
             p_top2[i] += prob_ij
             p_top2[j] += prob_ij
 
-            # 3rd place extension for top-3 (Place probability)
+            # 3rd place extension for top-3 (Place & Quinella Place probabilities)
             denom3 = max(sum_l3 - p_l3[i] - p_l3[j], 1e-12)
-            third_prob_sum = 0.0
             for k in range(n):
                 if k == i or k == j:
                     continue
-                pk = prob_ij * (p_l3[k] / denom3)
-                p_top3[k] += pk
-                third_prob_sum += pk
+                prob_ijk = prob_ij * (p_l3[k] / denom3)
+                p_top3[k] += prob_ijk
+                qpl_prob[i][j] += prob_ijk
+                qpl_prob[j][i] += prob_ijk
+                qpl_prob[i][k] += prob_ijk
+                qpl_prob[k][i] += prob_ijk
+                qpl_prob[j][k] += prob_ijk
+                qpl_prob[k][j] += prob_ijk
             p_top3[i] += prob_ij
             p_top3[j] += prob_ij
 
@@ -444,8 +449,151 @@ def compute_decaying_stern(
     return {
         "fct_prob": fct_prob,
         "qin_prob": qin_prob,
+        "qpl_prob": qpl_prob,
         "p_top2": p_top2,
         "p_top3": p_top3,
+    }
+
+
+def _exact_order4_prob(
+    p_list: List[float],
+    p_l2: List[float],
+    sum_l2: float,
+    p_l3: List[float],
+    sum_l3: float,
+    p_l4: List[float],
+    sum_l4: float,
+    a: int,
+    b: int,
+    c: int,
+    d: int,
+) -> float:
+    d2 = max(sum_l2 - p_l2[a], 1e-12)
+    d3 = max(sum_l3 - p_l3[a] - p_l3[b], 1e-12)
+    d4 = max(sum_l4 - p_l4[a] - p_l4[b] - p_l4[c], 1e-12)
+    return p_list[a] * (p_l2[b] / d2) * (p_l3[c] / d3) * (p_l4[d] / d4)
+
+
+def _calc_trio_hit_prob(p_list: List[float], banker_idx: int, leg_idxs: List[int]) -> float:
+    n = len(p_list)
+    leg_set = set(leg_idxs)
+    p_l2 = [max(p, 1e-9) ** STERN_L2 for p in p_list]
+    sum_l2 = sum(p_l2)
+    p_l3 = [max(p, 1e-9) ** STERN_L3 for p in p_list]
+    sum_l3 = sum(p_l3)
+    hit = 0.0
+    for i in range(n):
+        d2 = max(sum_l2 - p_l2[i], 1e-12)
+        for j in range(n):
+            if j == i:
+                continue
+            p_ij = p_list[i] * (p_l2[j] / d2)
+            d3 = max(sum_l3 - p_l3[i] - p_l3[j], 1e-12)
+            for m in range(n):
+                if m == i or m == j:
+                    continue
+                if i != banker_idx and j != banker_idx and m != banker_idx:
+                    continue
+                leg_hits = int(i in leg_set) + int(j in leg_set) + int(m in leg_set)
+                if leg_hits >= 2:
+                    hit += p_ij * (p_l3[m] / d3)
+    return _clamp(hit, 0.0, 1.0)
+
+
+def _compute_pool_stats(
+    p_list: List[float],
+    stern: Dict[str, Any],
+    matrices: Dict[str, Any],
+    banker_idx: int,
+    leg_idxs: List[int],
+) -> Dict[str, Any]:
+    n = len(p_list)
+    k = len(leg_idxs)
+    leg_set = set(leg_idxs)
+    p_l2 = [max(p, 1e-9) ** STERN_L2 for p in p_list]
+    sum_l2 = sum(p_l2)
+    p_l3 = [max(p, 1e-9) ** STERN_L3 for p in p_list]
+    sum_l3 = sum(p_l3)
+    p_l4 = [max(p, 1e-9) ** STERN_L4 for p in p_list]
+    sum_l4 = sum(p_l4)
+
+    qin_hit = sum(stern["qin_prob"][banker_idx][li] for li in leg_idxs)
+    qin_odds = [matrices["live_qin_odds"][banker_idx][li] for li in leg_idxs if matrices["live_qin_odds"][banker_idx][li] is not None]
+    qin_best_ev = max((matrices["live_qin_ev"][banker_idx][li] for li in leg_idxs if matrices["live_qin_ev"][banker_idx][li] is not None), default=0.0)
+
+    qpl_exp = sum(stern["qpl_prob"][banker_idx][li] for li in leg_idxs)
+    qpl_odds = [matrices["live_qpl_odds"][banker_idx][li] for li in leg_idxs if matrices["live_qpl_odds"][banker_idx][li] is not None]
+    qpl_best_ev = max((matrices["live_qpl_ev"][banker_idx][li] for li in leg_idxs if matrices["live_qpl_ev"][banker_idx][li] is not None), default=0.0)
+
+    fct_hit = sum(stern["fct_prob"][banker_idx][li] for li in leg_idxs)
+    fct_odds = [matrices["live_fct_odds"][banker_idx][li] for li in leg_idxs if matrices["live_fct_odds"][banker_idx][li] is not None]
+    fct_best_ev = max((matrices["live_fct_ev"][banker_idx][li] for li in leg_idxs if matrices["live_fct_ev"][banker_idx][li] is not None), default=0.0)
+
+    qpl_any_hit = 0.0
+    tri_hit = 0.0
+    tce_first_hit = 0.0
+    for i in range(n):
+        d2 = max(sum_l2 - p_l2[i], 1e-12)
+        for j in range(n):
+            if j == i:
+                continue
+            p_ij = p_list[i] * (p_l2[j] / d2)
+            d3 = max(sum_l3 - p_l3[i] - p_l3[j], 1e-12)
+            for m in range(n):
+                if m == i or m == j:
+                    continue
+                if i != banker_idx and j != banker_idx and m != banker_idx:
+                    continue
+                leg_hits = int(i in leg_set) + int(j in leg_set) + int(m in leg_set)
+                if leg_hits == 0:
+                    continue
+                p_ijk = p_ij * (p_l3[m] / d3)
+                qpl_any_hit += p_ijk
+                if leg_hits >= 2:
+                    tri_hit += p_ijk
+                    if i == banker_idx:
+                        tce_first_hit += p_ijk
+
+    ff_hit = 0.0
+    qtt_first_hit = 0.0
+    ff_combos = (k * (k - 1) * (k - 2)) // 6 if k >= 3 else 0
+    qtt_combos = k * (k - 1) * (k - 2) if k >= 3 else 0
+    if k >= 3:
+        for a in range(k):
+            la = leg_idxs[a]
+            for b in range(k):
+                if b == a:
+                    continue
+                lb = leg_idxs[b]
+                for c in range(k):
+                    if c == a or c == b:
+                        continue
+                    lc = leg_idxs[c]
+                    qtt_first_hit += _exact_order4_prob(p_list, p_l2, sum_l2, p_l3, sum_l3, p_l4, sum_l4, banker_idx, la, lb, lc)
+                    if a < b < c:
+                        s4 = (banker_idx, la, lb, lc)
+                        for p0 in range(4):
+                            for p1 in range(4):
+                                if p1 == p0:
+                                    continue
+                                for p2 in range(4):
+                                    if p2 == p0 or p2 == p1:
+                                        continue
+                                    p3 = 6 - p0 - p1 - p2
+                                    ff_hit += _exact_order4_prob(p_list, p_l2, sum_l2, p_l3, sum_l3, p_l4, sum_l4, s4[p0], s4[p1], s4[p2], s4[p3])
+
+    tri_combos = (k * (k - 1)) // 2 if k >= 2 else 0
+    tce_combos = k * (k - 1) if k >= 2 else 0
+    avg = lambda xs: round(sum(xs) / len(xs), 2) if xs else None
+
+    return {
+        "QIN": {"combos": k, "hit_prob": round(_clamp(qin_hit, 0, 1), 4), "min_avg_odds_plus5": round(1.05 * k / qin_hit, 1) if qin_hit > 1e-6 else None, "live_avg_odds": avg(qin_odds), "best_live_ev": round(qin_best_ev, 4), "takeout_pct": 17.5},
+        "QPL": {"combos": k, "hit_prob": round(_clamp(qpl_any_hit, 0, 1), 4), "min_avg_odds_plus5": round(1.05 * k / qpl_exp, 1) if qpl_exp > 1e-6 else None, "live_avg_odds": avg(qpl_odds), "best_live_ev": round(qpl_best_ev, 4), "takeout_pct": 17.5},
+        "FCT": {"combos": k, "hit_prob": round(_clamp(fct_hit, 0, 1), 4), "min_avg_odds_plus5": round(1.05 * k / fct_hit, 1) if fct_hit > 1e-6 else None, "live_avg_odds": avg(fct_odds), "best_live_ev": round(fct_best_ev, 4), "takeout_pct": 19.5},
+        "TRI": {"combos": tri_combos, "hit_prob": round(_clamp(tri_hit, 0, 1), 4), "breakeven_10": round(10 * tri_combos / tri_hit) if tri_hit > 1e-6 else None, "target_plus5_10": round(10.5 * tri_combos / tri_hit) if tri_hit > 1e-6 else None, "takeout_pct": 23.0},
+        "TCE": {"combos": tce_combos, "hit_prob": round(_clamp(tce_first_hit, 0, 1), 4), "breakeven_10": round(10 * tce_combos / tce_first_hit) if tce_first_hit > 1e-6 else None, "target_plus5_10": round(10.5 * tce_combos / tce_first_hit) if tce_first_hit > 1e-6 else None, "takeout_pct": 25.0},
+        "FF": {"combos": ff_combos, "hit_prob": round(_clamp(ff_hit, 0, 1), 4), "breakeven_10": round(10 * ff_combos / ff_hit) if ff_hit > 1e-6 else None, "target_plus5_10": round(10.5 * ff_combos / ff_hit) if ff_hit > 1e-6 else None, "takeout_pct": 25.0},
+        "QTT": {"combos": qtt_combos, "hit_prob": round(_clamp(qtt_first_hit, 0, 1), 4), "breakeven_10": round(10 * qtt_combos / qtt_first_hit) if qtt_first_hit > 1e-6 else None, "target_plus5_10": round(10.5 * qtt_combos / qtt_first_hit) if qtt_first_hit > 1e-6 else None, "takeout_pct": 25.5},
     }
 
 
@@ -455,27 +603,34 @@ def _build_exotic_matrices(
     stern_public: Dict[str, Any],
     race: Dict[str, Any],
 ) -> Dict[str, Any]:
-    """Compute realistic market QIN/FCT dividends and true EV matrices."""
+    """Compute realistic market QIN/QPL/FCT dividends and true EV matrices."""
     n = len(runners)
     horse_nos = [r["horse_no"] for r in runners]
     qin_prob = stern_final["qin_prob"]
+    qpl_prob = stern_final["qpl_prob"]
     fct_prob = stern_final["fct_prob"]
     pub_qin = stern_public["qin_prob"]
+    pub_qpl = stern_public["qpl_prob"]
     pub_fct = stern_public["fct_prob"]
 
-    # Realistic HKJC pool takeout: QIN 17.5%, FCT 19.5%
+    # Realistic HKJC pool takeout: QIN 17.5%, QPL 17.5%, FCT 19.5%
     qin_payout = 0.825
+    qpl_payout = 0.825
     fct_payout = 0.805
     noise_seed = int(race.get("race_no", 1)) * 17
 
     live_qin_odds: List[List[Optional[float]]] = [[None] * n for _ in range(n)]
+    live_qpl_odds: List[List[Optional[float]]] = [[None] * n for _ in range(n)]
     live_fct_odds: List[List[Optional[float]]] = [[None] * n for _ in range(n)]
     live_qin_ev: List[List[Optional[float]]] = [[None] * n for _ in range(n)]
+    live_qpl_ev: List[List[Optional[float]]] = [[None] * n for _ in range(n)]
     live_fct_ev: List[List[Optional[float]]] = [[None] * n for _ in range(n)]
 
     real_qin = race.get("real_qin_odds") or {}
+    real_qpl = race.get("real_qpl_odds") or {}
     real_fct = race.get("real_fct_odds") or {}
     has_real_qin = len(real_qin) > 0
+    has_real_qpl = len(real_qpl) > 0
     has_real_fct = len(real_fct) > 0
 
     for i in range(n):
@@ -499,6 +654,20 @@ def _build_exotic_matrices(
                     live_qin_odds[i][j] = q_odds
                     live_qin_ev[i][j] = round(qin_prob[i][j] * q_odds, 4)
 
+            if has_real_qpl:
+                qp_odds = real_qpl.get(f"{a_no}-{b_no}")
+                if qp_odds is not None and qp_odds > 0:
+                    live_qpl_odds[i][j] = round(float(qp_odds), 1)
+                    live_qpl_ev[i][j] = round(qpl_prob[i][j] * float(qp_odds), 4)
+            else:
+                a, b = min(i, j), max(i, j)
+                qp_hash = ((a * 19 + b * 37 + noise_seed) % 25) - 12
+                qp_skew = 1.0 + qp_hash * 0.010
+                if pub_qpl[i][j] > 1e-6:
+                    qp_odds = round(_clamp((qpl_payout / pub_qpl[i][j]) * qp_skew, 1.2, 199.0), 1)
+                    live_qpl_odds[i][j] = qp_odds
+                    live_qpl_ev[i][j] = round(qpl_prob[i][j] * qp_odds, 4)
+
             if has_real_fct:
                 f_odds = real_fct.get(f"{no_i}>{no_j}")
                 if f_odds is not None and f_odds > 0:
@@ -514,12 +683,15 @@ def _build_exotic_matrices(
 
     return {
         "horse_nos": horse_nos,
-        "odds_source": "HKJC_LIVE" if (has_real_qin or has_real_fct) else "SYNTHETIC",
+        "odds_source": "HKJC_LIVE" if (has_real_qin or has_real_qpl or has_real_fct) else "SYNTHETIC",
         "qin_prob": [[round(x, 6) for x in row] for row in qin_prob],
+        "qpl_prob": [[round(x, 6) for x in row] for row in qpl_prob],
         "fct_prob": [[round(x, 6) for x in row] for row in fct_prob],
         "live_qin_odds": live_qin_odds,
+        "live_qpl_odds": live_qpl_odds,
         "live_fct_odds": live_fct_odds,
         "live_qin_ev": live_qin_ev,
+        "live_qpl_ev": live_qpl_ev,
         "live_fct_ev": live_fct_ev,
         "stern_params": {"l2": STERN_L2, "l3": STERN_L3, "l4": STERN_L4},
     }
@@ -819,6 +991,8 @@ def evaluate_meeting(
     )
 
     evaluated_races: List[Dict[str, Any]] = []
+    p_finals_by_race: Dict[int, List[float]] = {}
+    qin_by_race: Dict[int, List[List[float]]] = {}
     for raw_race in raw_meeting["races"]:
         race_no = raw_race["race_no"]
         surface = raw_race["surface"]
@@ -856,14 +1030,40 @@ def evaluate_meeting(
         p_public_vec = [r["p_public"] for r in stage2_runners]
         stern_final = compute_decaying_stern(p_final_vec)
         stern_public = compute_decaying_stern(p_public_vec)
+        p_finals_by_race[race_no] = p_final_vec
+        qin_by_race[race_no] = stern_final["qin_prob"]
 
         for idx, r in enumerate(stage2_runners):
             r["p_top2"] = stern_final["p_top2"][idx]
             r["p_top3"] = stern_final["p_top3"][idx]
             r["p_place"] = stern_final["p_top3"][idx]
+            po = r.get("place_odds")
+            r["place_ev"] = round(stern_final["p_top3"][idx] * float(po), 4) if (po is not None and float(po) > 0) else None
 
         matrices = _build_exotic_matrices(stage2_runners, stern_final, stern_public, raw_race)
         strategy = select_strategy_and_optimize_portfolio(raw_race, stage2_runners, matrices, config)
+
+        ranked_p = sorted(enumerate(stage2_runners), key=lambda pair: p_final_vec[pair[0]], reverse=True)
+        b_idx, banker_r = ranked_p[0]
+        leg_scored = sorted(
+            [
+                (idx, r, p_final_vec[idx] * (1.0 + 0.12 * _clamp(r["expected_value"] - 1.0, -0.25, 0.35)))
+                for idx, r in enumerate(stage2_runners)
+                if r["horse_no"] != banker_r["horse_no"]
+            ],
+            key=lambda x: x[2],
+            reverse=True,
+        )[: min(4, max(0, len(stage2_runners) - 1))]
+        race_deployment = {
+            "banker_no": banker_r["horse_no"],
+            "leg_nos": [x[1]["horse_no"] for x in leg_scored],
+            "value_banker_no": (
+                strategy["value_anchor"]["horse_no"]
+                if strategy.get("fade_favorite") and strategy.get("value_anchor")
+                else None
+            ),
+            "pools": _compute_pool_stats(p_final_vec, stern_final, matrices, b_idx, [x[0] for x in leg_scored]),
+        }
 
         evaluated_races.append({
             "race_no": race_no,
@@ -895,6 +1095,7 @@ def evaluate_meeting(
             "strategy": strategy,
             "runners": stage2_runners,
             "exotic_matrix": matrices,
+            "deployment": race_deployment,
         })
 
     # Enforce meeting-level daily capital cap proportionally across armed stakes
@@ -922,8 +1123,180 @@ def evaluate_meeting(
         for r in evaluated_races
     )
 
+    # Full-meeting multi-race deployment (Six Up, Triple Trio, Double Trio, Treble, Doubles, Value Watchlist)
+    race_map = {r["race_no"]: r for r in evaluated_races}
+    all_rnos = sorted(race_map.keys())
+    nr = len(all_rnos)
+    raw_sched = raw_meeting.get("pool_schedule") or {}
+    six_up_nos = [x for x in (raw_sched.get("six_up") or (all_rnos[-6:] if nr >= 6 else list(all_rnos))) if x in race_map]
+    tt_nos = [
+        x
+        for x in (
+            raw_sched.get("triple_trio")
+            or ([5, 6, 7] if nr >= 11 else ([4, 5, 6] if nr >= 8 else all_rnos[-3:]))
+        )
+        if x in race_map
+    ]
+    dt_pairs = [
+        [x for x in p if x in race_map]
+        for p in (
+            raw_sched.get("double_trio")
+            or ([[all_rnos[1 + i * 2], all_rnos[2 + i * 2]] for i in range((nr - 2) // 2)] if nr >= 6 else ([all_rnos[-2:]] if nr >= 2 else []))
+        )
+    ]
+    dt_pairs = [p for p in dt_pairs if len(p) == 2]
+    tbl_sets = [
+        [x for x in p if x in race_map]
+        for p in (
+            raw_sched.get("treble")
+            or ([all_rnos[2:5], all_rnos[-3:]] if nr >= 9 else ([all_rnos[-3:]] if nr >= 3 else []))
+        )
+    ]
+    tbl_sets = [p for p in tbl_sets if len(p) == 3]
+    dbl_pairs = [[all_rnos[i], all_rnos[i + 1]] for i in range(max(0, nr - 1))]
+
+    def _to_pick(u: Dict[str, Any]) -> Dict[str, Any]:
+        return {
+            "horse_no": u["horse_no"],
+            "horse_name": u["horse_name"],
+            "horse_name_zh": u["horse_name_zh"],
+            "tote_odds": u["tote_odds"],
+            "place_odds": u.get("place_odds"),
+            "p_final": u["p_final"],
+            "p_top2": u["p_top2"],
+            "p_top3": u["p_top3"],
+            "expected_value": u["expected_value"],
+            "is_faded_fav": "FADED_FAV" in (u.get("tags") or []),
+        }
+
+    six_up_legs = []
+    compact_combos = 1
+    compact_hit = 1.0
+    std_combos = 1
+    std_hit = 1.0
+    for idx, no in enumerate(six_up_nos):
+        race = race_map[no]
+        by_top2 = sorted(race["runners"], key=lambda u: u["p_top2"], reverse=True)
+        b = by_top2[0]
+        bk = by_top2[1] if len(by_top2) > 1 else by_top2[0]
+        dark_cands = [u for u in race["runners"] if u["horse_no"] not in (b["horse_no"], bk["horse_no"]) and u["p_top2"] >= 0.12]
+        dh = max(dark_cands, key=lambda u: u["expected_value"], default=(by_top2[2] if len(by_top2) > 2 else None))
+        b_i = next(i for i, u in enumerate(race["runners"]) if u["horse_no"] == b["horse_no"])
+        k_i = next(i for i, u in enumerate(race["runners"]) if u["horse_no"] == bk["horse_no"])
+        overlap = qin_by_race[no][b_i][k_i] if b_i != k_i else 0.0
+        pair_hit = b["p_top2"] if b["horse_no"] == bk["horse_no"] else _clamp(b["p_top2"] + bk["p_top2"] - overlap, 0.0, 1.0)
+        is_single = b["p_top2"] >= 0.44
+        cpicks = [b["horse_no"]] if (is_single or b["horse_no"] == bk["horse_no"]) else [b["horse_no"], bk["horse_no"]]
+        chit = b["p_top2"] if len(cpicks) == 1 else pair_hit
+        std_combos *= 1 if b["horse_no"] == bk["horse_no"] else 2
+        std_hit *= pair_hit
+        six_up_legs.append({
+            "leg_no": idx + 1, "race_no": no, "race_name_zh": race["race_name_zh"], "race_name": race["race_name"],
+            "distance": race["distance"], "surface": race["surface"], "rail_config": race["rail_config"], "post_time_hkt": race["post_time_hkt"],
+            "banker": _to_pick(b), "backup": _to_pick(bk), "dark_horse": _to_pick(dh) if dh else None,
+            "pair_top2_prob": round(pair_hit, 4), "compact_pick_nos": cpicks, "compact_hit_prob": round(chit, 4),
+        })
+
+    if sum(1 for leg in six_up_legs if len(leg["compact_pick_nos"]) == 1) < 2 and len(six_up_legs) >= 4:
+        for leg in sorted(six_up_legs, key=lambda l: l["banker"]["p_top2"], reverse=True)[:2]:
+            leg["compact_pick_nos"] = [leg["banker"]["horse_no"]]
+            leg["compact_hit_prob"] = round(leg["banker"]["p_top2"], 4)
+
+    for leg in six_up_legs:
+        compact_combos *= len(leg["compact_pick_nos"])
+        compact_hit *= leg["compact_hit_prob"]
+
+    def _build_trio_leg(no: int, leg_no: Optional[int] = None) -> Dict[str, Any]:
+        race = race_map[no]
+        by_top3 = sorted(race["runners"], key=lambda u: u["p_top3"], reverse=True)
+        b = by_top3[0]
+        lrs = by_top3[1 : min(5, len(by_top3))]
+        b_i = next(i for i, u in enumerate(race["runners"]) if u["horse_no"] == b["horse_no"])
+        l_is = [next(i for i, u in enumerate(race["runners"]) if u["horse_no"] == lr["horse_no"]) for lr in lrs]
+        lhit = _calc_trio_hit_prob(p_finals_by_race[no], b_i, l_is) if len(l_is) >= 2 else 0.0
+        lcombos = (len(l_is) * (len(l_is) - 1)) // 2 if len(l_is) >= 2 else 0
+        out = {
+            "race_no": no, "race_name_zh": race["race_name_zh"], "race_name": race["race_name"],
+            "class_zh": race["class_zh"], "class": race["class"], "distance": race["distance"],
+            "surface": race["surface"], "rail_config": race["rail_config"], "post_time_hkt": race["post_time_hkt"],
+            "banker": _to_pick(b), "legs": [_to_pick(x) for x in lrs], "combos": lcombos, "trio_hit_prob": round(lhit, 4),
+        }
+        if leg_no is not None:
+            out["leg_no"] = leg_no
+        return out
+
+    tt_legs = [_build_trio_leg(no, i + 1) for i, no in enumerate(tt_nos)]
+    tt_combos = 1
+    tt_hit = 1.0
+    for l in tt_legs:
+        tt_combos *= max(1, l["combos"])
+        tt_hit *= l["trio_hit_prob"]
+
+    dt_items = []
+    for idx, pair in enumerate(dt_pairs):
+        legs = [_build_trio_leg(no) for no in pair]
+        combos = max(1, legs[0]["combos"]) * max(1, legs[1]["combos"])
+        jhit = legs[0]["trio_hit_prob"] * legs[1]["trio_hit_prob"]
+        dt_items.append({"pool_no": idx + 1, "races": pair, "legs": legs, "combos": combos, "cost_10_hkd": combos * 10, "flexi_unit_hkd": 3, "flexi_total_hkd": max(100, combos * 3), "joint_hit_prob": round(jhit, 4), "is_top_pick": False})
+    if dt_items:
+        max(dt_items, key=lambda x: x["joint_hit_prob"])["is_top_pick"] = True
+
+    def _build_win_leg(no: int) -> Dict[str, Any]:
+        race = race_map[no]
+        top2 = sorted(race["runners"], key=lambda u: u["p_final"], reverse=True)[:2]
+        return {"race_no": no, "race_name_zh": race["race_name_zh"], "distance": race["distance"], "surface": race["surface"], "picks": [_to_pick(x) for x in top2], "combined_win_prob": round(_clamp(sum(x["p_final"] for x in top2), 0, 1), 4)}
+
+    treble_items = []
+    for idx, tri in enumerate(tbl_sets):
+        legs = [_build_win_leg(no) for no in tri]
+        combos = 1
+        jw = 1.0
+        for l in legs:
+            combos *= len(l["picks"])
+            jw *= l["combined_win_prob"]
+        treble_items.append({"pool_no": idx + 1, "races": tri, "legs": legs, "combos": combos, "cost_10_hkd": combos * 10, "joint_win_prob": round(jw, 4)})
+
+    all_dbl = []
+    for pair in dbl_pairs:
+        legs = [_build_win_leg(no) for no in pair]
+        combos = len(legs[0]["picks"]) * len(legs[1]["picks"])
+        jw = legs[0]["combined_win_prob"] * legs[1]["combined_win_prob"]
+        all_dbl.append({"races": pair, "legs": legs, "combos": combos, "cost_10_hkd": combos * 10, "joint_win_prob": round(jw, 4), "is_final_double": bool(all_rnos and pair[1] == all_rnos[-1])})
+    top_dbl = sorted(all_dbl, key=lambda x: x["joint_win_prob"], reverse=True)[:3]
+    final_dbl = next((d for d in all_dbl if d["is_final_double"]), None)
+    if final_dbl and not any(d["races"] == final_dbl["races"] for d in top_dbl):
+        top_dbl.append(final_dbl)
+    top_dbl.sort(key=lambda x: x["races"][0])
+
+    watchlist = []
+    for race in evaluated_races:
+        mx = race["exotic_matrix"]
+        for i, u in enumerate(race["runners"]):
+            best_qpl_ev = None
+            best_qpl_odds = None
+            best_partner = None
+            for j in range(len(race["runners"])):
+                if i == j:
+                    continue
+                ev = mx["live_qpl_ev"][i][j]
+                if ev is not None and (best_qpl_ev is None or ev > best_qpl_ev):
+                    best_qpl_ev = ev
+                    best_qpl_odds = mx["live_qpl_odds"][i][j]
+                    best_partner = mx["horse_nos"][j]
+            bev = max(u["expected_value"], u.get("place_ev") or 0.0)
+            watchlist.append({
+                "race_no": race["race_no"], "horse_no": u["horse_no"], "horse_name": u["horse_name"], "horse_name_zh": u["horse_name_zh"],
+                "tote_odds": u["tote_odds"], "place_odds": u.get("place_odds"), "p_final": u["p_final"], "p_place": u["p_place"],
+                "ih_index_v1": u["ih_index_v1"], "win_ev": u["expected_value"], "place_ev": u.get("place_ev"),
+                "best_qpl_partner_no": best_partner, "best_qpl_odds": best_qpl_odds, "best_qpl_ev": best_qpl_ev,
+                "best_ev": round(bev, 4), "verdict": "PLAY" if bev >= min_ev else "WATCH",
+            })
+    watchlist.sort(key=lambda x: x["best_ev"], reverse=True)
+    compact_unit = 2 if compact_combos >= 50 else 10
+    std_flexi = max(100, std_combos * 2)
+
     return {
-        "engine_version": "TurfEdge Quant v2.2 (Live HKJC + Dynamic Benter + Decaying Stern)",
+        "engine_version": "TurfEdge Quant v2.3 (Live HKJC + Dynamic Benter + Multi-Pool Deployment)",
         "data_mode": raw_meeting.get("data_mode", "OFFLINE_SEED"),
         "meeting_date": raw_meeting["meeting_date"],
         "venue": raw_meeting["venue"],
@@ -950,6 +1323,19 @@ def evaluate_meeting(
             "daily_cap_scaled": cap_applied,
             "cap_scale_factor": round(cap_scale, 3),
             "live_pool_total_hkd": round(total_pool_hkd, 0),
+        },
+        "meeting_deployment": {
+            "schedule_source": raw_sched.get("source", "DERIVED"),
+            "six_up": {
+                "races": six_up_nos, "legs": six_up_legs,
+                "compact": {"combos": compact_combos, "cost_10_hkd": compact_combos * 10, "flexi_unit_hkd": compact_unit, "flexi_total_hkd": compact_combos * compact_unit, "joint_hit_prob": round(compact_hit, 5)},
+                "standard_2x6": {"combos": std_combos, "cost_10_hkd": std_combos * 10, "flexi_unit_hkd": round(std_flexi / max(std_combos, 1), 2), "flexi_total_hkd": std_flexi, "joint_hit_prob": round(std_hit, 5)},
+            },
+            "triple_trio": {"races": tt_nos, "legs": tt_legs, "total_combos": tt_combos, "cost_10_hkd": tt_combos * 10, "flexi_unit_hkd": 2, "flexi_total_hkd": max(100, tt_combos * 2), "joint_hit_prob": round(tt_hit, 6)},
+            "double_trio": dt_items,
+            "treble": treble_items,
+            "doubles": top_dbl,
+            "value_watchlist": watchlist[:10],
         },
         "source_status": raw_meeting["source_status"],
         "races": evaluated_races,

@@ -31,7 +31,7 @@ export const RaceTabs: React.FC<RaceTabsProps> = ({
             onClick={() => onSelectSection('summary')}
           >
             <ClipboardList size={12} />
-            <span>{t(lang, '總覽', 'Summary')}</span>
+            <span>{t(lang, '全卡部署', 'Full Card')}</span>
           </button>
 
           <div className="strip-divider" />
