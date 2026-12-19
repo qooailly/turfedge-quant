@@ -1,0 +1,535 @@
+"""FastAPI backend for TurfEdge Quant local runnable prototype.
+
+Features:
+- GZip compression + strong ETag / HTTP 304 caching on full-card /api/meeting
+- Server-Sent Events (/api/stream/odds) for single-flight incremental live odds ticks
+- Admin-protected write/sync endpoints (X-Admin-Token + rate limiter)
+- SQLite persistence for 240-race walk-forward backtest & T-2m Audit Ledger
+- Serves compiled Vite SPA (frontend/dist) on the same port with SPA fallback
+"""
+
+from __future__ import annotations
+
+import asyncio
+import csv
+import hashlib
+import io
+import json
+import os
+import random
+import time
+from collections import defaultdict
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any, Dict, List, Optional
+
+from fastapi import Depends, FastAPI, File, Header, HTTPException, Query, Request, Response, UploadFile
+from fastapi.middleware.gzip import GZipMiddleware
+from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel, Field
+
+from .hkjc_live import fetch_live_hkjc_meeting, refresh_live_hkjc_odds
+from .quant_engine import evaluate_meeting
+from .seed_data import build_seed_meeting
+from .storage import Storage
+
+ADMIN_TOKEN = os.getenv("TURFEDGE_ADMIN_TOKEN", "turfedge-local-admin")
+FRONTEND_DIST = Path(__file__).resolve().parent.parent / "frontend" / "dist"
+LIVE_POLL_INTERVAL_S = float(os.getenv("TURFEDGE_LIVE_POLL_SECONDS", "30"))
+
+
+class SettleRequest(BaseModel):
+    top4: Optional[List[int]] = Field(default=None, description="Finishing top-4 horse numbers; random weighted draw if omitted")
+
+
+class LockRequest(BaseModel):
+    mode: Optional[str] = "T-2m Lock"
+    bankroll: Optional[float] = 10000.0
+    daily_cap: Optional[float] = 2500.0
+    kelly: Optional[float] = 0.25
+    rebate: Optional[bool] = False
+    min_ev: Optional[float] = 1.06
+    turf_rail: Optional[float] = 0.0
+    turf_pace: Optional[float] = 0.0
+    awt_rail: Optional[float] = 0.0
+    awt_pace: Optional[float] = 0.0
+
+
+class AppState:
+    def __init__(self) -> None:
+        self.storage = Storage()
+        self.data_mode: str = "OFFLINE_SEED"
+        self.startup_note: str = ""
+        if os.getenv("TURFEDGE_FORCE_SEED", "").lower() in ("1", "true", "yes"):
+            self.raw_meeting = build_seed_meeting()
+            self.raw_meeting["data_mode"] = "OFFLINE_SEED"
+            self.startup_note = "Forced offline seed mode"
+        else:
+            try:
+                self.raw_meeting = fetch_live_hkjc_meeting(self.storage)
+                self.data_mode = "HKJC_LIVE"
+                self.startup_note = f"Loaded live HKJC {self.raw_meeting['meeting_date']} {self.raw_meeting['venue']} ({len(self.raw_meeting['races'])} races)"
+                print(f"[TurfEdge] {self.startup_note}")
+            except Exception as exc:
+                self.raw_meeting = build_seed_meeting()
+                self.raw_meeting["data_mode"] = "OFFLINE_SEED"
+                self.startup_note = f"Live HKJC fetch failed, fell back to seed: {exc}"
+                print(f"[TurfEdge] {self.startup_note}")
+
+        self.version: int = 1
+        self.last_sync_at: str = datetime.now(timezone.utc).astimezone().isoformat(timespec="seconds")
+        self.last_live_poll_mono: float = time.monotonic()
+        self.cache: Dict[str, tuple[str, bytes]] = {}
+        self.cache_hits: int = 0
+        self.cache_misses: int = 0
+        self.rate_buckets: Dict[str, List[float]] = defaultdict(list)
+        self.tick_seq: int = 0
+
+    def bump_version(self) -> None:
+        self.version += 1
+        self.last_sync_at = datetime.now(timezone.utc).astimezone().isoformat(timespec="seconds")
+        self.cache.clear()
+
+    def reload_full_meeting(self) -> Dict[str, Any]:
+        try:
+            self.raw_meeting = fetch_live_hkjc_meeting(self.storage)
+            self.data_mode = "HKJC_LIVE"
+            self.startup_note = f"Reloaded live HKJC {self.raw_meeting['meeting_date']} {self.raw_meeting['venue']}"
+        except Exception as exc:
+            self.raw_meeting = build_seed_meeting()
+            self.raw_meeting["data_mode"] = "OFFLINE_SEED"
+            self.data_mode = "OFFLINE_SEED"
+            self.startup_note = f"Reload fell back to seed: {exc}"
+        self.last_live_poll_mono = time.monotonic()
+        self.storage.clear_overlays()
+        self.bump_version()
+        return {"data_mode": self.data_mode, "note": self.startup_note, "version": self.version}
+
+    def apply_live_odds_tick(self, seed: Optional[int] = None, force: bool = False) -> Dict[str, Any]:
+        if self.data_mode == "HKJC_LIVE":
+            now_mono = time.monotonic()
+            if not force and (now_mono - self.last_live_poll_mono) < LIVE_POLL_INTERVAL_S:
+                return {
+                    "seq": self.tick_seq,
+                    "version": self.version,
+                    "timestamp": self.last_sync_at,
+                    "data_mode": self.data_mode,
+                    "skipped": True,
+                }
+            self.last_live_poll_mono = now_mono
+            self.tick_seq += 1
+            info = refresh_live_hkjc_odds(self.raw_meeting, self.storage)
+            self.bump_version()
+            return {
+                "seq": self.tick_seq,
+                "version": self.version,
+                "timestamp": self.last_sync_at,
+                "data_mode": self.data_mode,
+                **info,
+            }
+
+        # Fallback simulated tick when offline
+        rng = random.Random(seed) if seed is not None else random.Random()
+        self.tick_seq += 1
+        updates = []
+        sample_races = rng.sample(self.raw_meeting["races"], k=min(3, len(self.raw_meeting["races"])))
+        for race in sample_races:
+            runners = race["runners"]
+            picked = rng.sample(runners, k=min(3, len(runners)))
+            for r in picked:
+                hk_delta = rng.uniform(0.95, 1.05)
+                aus_delta = rng.uniform(0.96, 1.04)
+                old_hk = float(r["tote_odds"])
+                new_hk = round(max(1.3, min(85.0, old_hk * hk_delta)), 1)
+                r["tote_odds"] = new_hk
+                if r.get("aus_odds") is not None:
+                    r["aus_odds"] = round(max(1.3, min(85.0, float(r["aus_odds"]) * aus_delta)), 1)
+                if r.get("snapshots"):
+                    r["snapshots"][-1]["hk_odds"] = new_hk
+                    r["snapshots"][-1]["aus_odds"] = r.get("aus_odds")
+                updates.append({
+                    "race_no": race["race_no"],
+                    "horse_no": r["horse_no"],
+                    "old_hk": old_hk,
+                    "new_hk": new_hk,
+                })
+        self.bump_version()
+        return {
+            "seq": self.tick_seq,
+            "version": self.version,
+            "timestamp": self.last_sync_at,
+            "data_mode": self.data_mode,
+            "updates": updates,
+        }
+
+
+state = AppState()
+
+app = FastAPI(
+    title="TurfEdge Quant API",
+    version="2.2.0",
+    description="Hong Kong racing quantitative analytics engine with live HKJC RaceCard & GraphQL odds",
+)
+app.add_middleware(GZipMiddleware, minimum_size=500)
+
+
+def _enforce_rate_limit(client_ip: str, limit: int = 30, window_s: float = 60.0) -> None:
+    now = time.monotonic()
+    bucket = [ts for ts in state.rate_buckets[client_ip] if now - ts < window_s]
+    if len(bucket) >= limit:
+        raise HTTPException(status_code=429, detail="Rate limit exceeded — please wait before retrying.")
+    bucket.append(now)
+    state.rate_buckets[client_ip] = bucket
+
+
+def require_admin(
+    request: Request,
+    x_admin_token: Optional[str] = Header(default=None, alias="X-Admin-Token"),
+) -> str:
+    client_ip = request.client.host if request.client else "local"
+    _enforce_rate_limit(client_ip)
+    if not x_admin_token or x_admin_token != ADMIN_TOKEN:
+        raise HTTPException(
+            status_code=401,
+            detail="Admin token required (X-Admin-Token). Read endpoints remain public.",
+        )
+    return x_admin_token
+
+
+def _build_meeting_config(
+    mode: str,
+    bankroll: float,
+    daily_cap: float,
+    kelly: float,
+    rebate: bool,
+    min_ev: float,
+    turf_rail: float,
+    turf_pace: float,
+    awt_rail: float,
+    awt_pace: float,
+) -> Dict[str, Any]:
+    return {
+        "mode": mode,
+        "bankroll_hkd": max(1000.0, min(1_000_000.0, bankroll)),
+        "daily_cap_hkd": max(100.0, min(500_000.0, daily_cap)),
+        "kelly_fraction_mult": max(0.05, min(1.0, kelly)),
+        "rebate_active": rebate,
+        "min_ev": max(1.00, min(1.35, min_ev)),
+        "intraday_bias": {
+            "Turf": {"theta_rail": round(max(-1.0, min(1.0, turf_rail)), 2), "theta_pace": round(max(-1.0, min(1.0, turf_pace)), 2)},
+            "AWT": {"theta_rail": round(max(-1.0, min(1.0, awt_rail)), 2), "theta_pace": round(max(-1.0, min(1.0, awt_pace)), 2)},
+        },
+    }
+
+
+def _compute_meeting_cached(config: Dict[str, Any]) -> tuple[str, bytes, bool]:
+    cache_key = json.dumps({"v": state.version, "cfg": config}, sort_keys=True)
+    if cache_key in state.cache:
+        etag, body = state.cache[cache_key]
+        state.cache_hits += 1
+        return etag, body, True
+
+    overlays = state.storage.get_overlays()
+    payload = evaluate_meeting(state.raw_meeting, config, custom_overlays=overlays)
+    payload["meta"] = {
+        "state_version": state.version,
+        "last_synced_at": state.last_sync_at,
+        "cache_hits": state.cache_hits,
+        "cache_misses": state.cache_misses + 1,
+        "custom_overlays_count": len(overlays),
+        "betfair_mode": "live" if os.getenv("BETFAIR_APP_KEY") else "simulated",
+    }
+    raw_bytes = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    etag = f'"{hashlib.sha256(raw_bytes).hexdigest()[:20]}"'
+    # Bound in-memory cache size cleanly
+    if len(state.cache) > 64:
+        state.cache.clear()
+    state.cache[cache_key] = (etag, raw_bytes)
+    state.cache_misses += 1
+    return etag, raw_bytes, False
+
+
+# -----------------
+# Public Read APIs
+# -----------------
+
+@app.get("/api/health")
+def health() -> Dict[str, Any]:
+    return {
+        "status": "ok",
+        "version": "2.2.0",
+        "data_mode": state.data_mode,
+        "startup_note": state.startup_note,
+        "state_version": state.version,
+        "last_synced_at": state.last_sync_at,
+        "betfair_adapter": "Live API" if os.getenv("BETFAIR_APP_KEY") else "Not Configured",
+        "cache": {
+            "entries": len(state.cache),
+            "hits": state.cache_hits,
+            "misses": state.cache_misses,
+        },
+    }
+
+
+@app.get("/api/meeting")
+def get_meeting(
+    request: Request,
+    mode: str = Query(default="Mode B", pattern=r"^(Mode A|Mode B|T-2m Lock)$"),
+    bankroll: float = Query(default=10000.0),
+    daily_cap: float = Query(default=2500.0),
+    kelly: float = Query(default=0.25),
+    rebate: bool = Query(default=False),
+    min_ev: float = Query(default=1.06),
+    turf_rail: float = Query(default=0.0),
+    turf_pace: float = Query(default=0.0),
+    awt_rail: float = Query(default=0.0),
+    awt_pace: float = Query(default=0.0),
+) -> Response:
+    config = _build_meeting_config(
+        mode, bankroll, daily_cap, kelly, rebate, min_ev, turf_rail, turf_pace, awt_rail, awt_pace
+    )
+    etag, body, was_hit = _compute_meeting_cached(config)
+    headers = {
+        "ETag": etag,
+        "Cache-Control": "public, max-age=5, must-revalidate",
+        "X-Cache": "HIT" if was_hit else "MISS",
+        "X-State-Version": str(state.version),
+    }
+    inm = request.headers.get("if-none-match")
+    if inm and inm.strip() == etag:
+        return Response(status_code=304, headers=headers)
+    return Response(content=body, media_type="application/json; charset=utf-8", headers=headers)
+
+
+@app.get("/api/snapshots/{race_no}")
+def get_snapshots(race_no: int) -> Dict[str, Any]:
+    race = next((r for r in state.raw_meeting["races"] if r["race_no"] == race_no), None)
+    if not race:
+        raise HTTPException(status_code=404, detail=f"Race {race_no} not found")
+    return {
+        "race_no": race_no,
+        "venue": race["venue"],
+        "last_synced_at": state.last_sync_at,
+        "runners": [
+            {
+                "horse_no": r["horse_no"],
+                "horse_name": r["horse_name"],
+                "horse_name_zh": r["horse_name_zh"],
+                "snapshots": r["snapshots"],
+            }
+            for r in race["runners"]
+        ],
+    }
+
+
+@app.get("/api/backtest")
+def get_backtest() -> Dict[str, Any]:
+    return state.storage.get_backtest_summary()
+
+
+@app.get("/api/audit-ledger")
+def get_audit_ledger() -> Dict[str, Any]:
+    return state.storage.list_ledger()
+
+
+@app.get("/api/stream/odds")
+async def stream_odds(request: Request) -> StreamingResponse:
+    """SSE stream delivering shared single-flight HKJC odds ticks + 10s heartbeats."""
+
+    async def event_generator():
+        initial = {
+            "type": "connected",
+            "data_mode": state.data_mode,
+            "version": state.version,
+            "timestamp": state.last_sync_at,
+            "message": f"Connected ({state.data_mode})",
+        }
+        yield f"event: status\ndata: {json.dumps(initial)}\n\n"
+        while True:
+            if await request.is_disconnected():
+                break
+            await asyncio.sleep(10.0)
+            if await request.is_disconnected():
+                break
+            if state.data_mode == "HKJC_LIVE":
+                if (time.monotonic() - state.last_live_poll_mono) >= LIVE_POLL_INTERVAL_S:
+                    tick = await asyncio.to_thread(state.apply_live_odds_tick, None, False)
+                    if not tick.get("skipped"):
+                        yield f"event: tick\ndata: {json.dumps(tick)}\n\n"
+                        continue
+                hb = {"version": state.version, "data_mode": state.data_mode, "ts": state.last_sync_at}
+                yield f"event: status\ndata: {json.dumps(hb)}\n\n"
+            else:
+                tick = state.apply_live_odds_tick()
+                yield f"event: tick\ndata: {json.dumps(tick)}\n\n"
+
+    return StreamingResponse(
+        event_generator(),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "Connection": "keep-alive",
+            "X-Accel-Buffering": "no",
+        },
+    )
+
+
+# -----------------
+# Admin Write APIs
+# -----------------
+
+@app.post("/api/admin/sync/live")
+def admin_sync_live(_: str = Depends(require_admin)) -> Dict[str, Any]:
+    tick = state.apply_live_odds_tick(force=True)
+    return {"ok": True, "action": "sync_live", **tick}
+
+
+@app.post("/api/admin/sync/full")
+def admin_sync_full(_: str = Depends(require_admin)) -> Dict[str, Any]:
+    info = state.reload_full_meeting()
+    return {
+        "ok": True,
+        "action": "sync_full",
+        "timestamp": state.last_sync_at,
+        **info,
+    }
+
+
+@app.post("/api/admin/lock-t2m/{race_no}")
+def admin_lock_t2m(
+    race_no: int,
+    body: LockRequest,
+    _: str = Depends(require_admin),
+) -> Dict[str, Any]:
+    cfg = _build_meeting_config(
+        mode=body.mode or "T-2m Lock",
+        bankroll=body.bankroll or 10000.0,
+        daily_cap=body.daily_cap or 2500.0,
+        kelly=body.kelly or 0.25,
+        rebate=bool(body.rebate),
+        min_ev=body.min_ev or 1.06,
+        turf_rail=body.turf_rail or 0.0,
+        turf_pace=body.turf_pace or 0.0,
+        awt_rail=body.awt_rail or 0.0,
+        awt_pace=body.awt_pace or 0.0,
+    )
+    overlays = state.storage.get_overlays()
+    evaluated = evaluate_meeting(state.raw_meeting, cfg, custom_overlays=overlays)
+    race = next((r for r in evaluated["races"] if r["race_no"] == race_no), None)
+    if not race:
+        raise HTTPException(status_code=404, detail=f"Race {race_no} not found")
+
+    strat = race["strategy"]
+    tickets = strat["portfolio_tickets"]
+    record = state.storage.insert_t2m_lock({
+        "meeting_date": evaluated["meeting_date"],
+        "race_no": race_no,
+        "race_name_zh": race["race_name_zh"],
+        "race_name_en": race["race_name"],
+        "execution_mode": cfg["mode"],
+        "alpha_used": race["weights"]["alpha"],
+        "strategy_type": strat["strategy_type"],
+        "tickets": tickets,
+        "total_stake_hkd": strat["total_armed_stake_hkd"],
+        "avg_ev": strat["comparison"]["turfedge_portfolio_avg_ev"],
+    })
+    return {"ok": True, "lock": record, "race_no": race_no, "tickets_locked": len(tickets)}
+
+
+@app.post("/api/admin/settle/{lock_id}")
+def admin_settle(
+    lock_id: int,
+    body: SettleRequest,
+    _: str = Depends(require_admin),
+) -> Dict[str, Any]:
+    ledger = state.storage.list_ledger()
+    entry = next((e for e in ledger["entries"] if e["id"] == lock_id), None)
+    if not entry:
+        raise HTTPException(status_code=404, detail=f"Ledger entry {lock_id} not found")
+
+    top4 = body.top4
+    if not top4 or len(top4) < 2:
+        # Weighted realistic finish draw from the race's p_final vector
+        race = next((r for r in state.raw_meeting["races"] if r["race_no"] == entry["race_no"]), None)
+        if race:
+            nos = [r["horse_no"] for r in race["runners"]]
+            weights = [1.0 / max(float(r["tote_odds"]), 1.2) for r in race["runners"]]
+            picked: List[int] = []
+            pool_nos = list(nos)
+            pool_w = list(weights)
+            for _ in range(min(4, len(pool_nos))):
+                chosen = random.choices(pool_nos, weights=pool_w, k=1)[0]
+                idx = pool_nos.index(chosen)
+                picked.append(chosen)
+                pool_nos.pop(idx)
+                pool_w.pop(idx)
+            top4 = picked
+        else:
+            top4 = [1, 2, 3, 4]
+
+    result = state.storage.settle_t2m_lock(lock_id, top4)
+    if not result:
+        raise HTTPException(status_code=404, detail=f"Ledger entry {lock_id} not found")
+    return {"ok": True, "settlement": result}
+
+
+@app.post("/api/admin/upload-csv")
+async def admin_upload_csv(
+    file: UploadFile = File(...),
+    _: str = Depends(require_admin),
+) -> Dict[str, Any]:
+    raw_text = (await file.read()).decode("utf-8-sig", errors="replace")
+    reader = csv.DictReader(io.StringIO(raw_text))
+    parsed_rows: List[Dict[str, Any]] = []
+    for row in reader:
+        if not row.get("race_no") or not row.get("horse_no"):
+            continue
+        item: Dict[str, Any] = {
+            "race_no": int(row["race_no"]),
+            "horse_no": int(row["horse_no"]),
+        }
+        if row.get("tote_odds"):
+            item["tote_odds"] = float(row["tote_odds"])
+        if row.get("aus_odds"):
+            item["aus_odds"] = float(row["aus_odds"])
+        if row.get("base_form_vs_par"):
+            item["base_form_vs_par"] = float(row["base_form_vs_par"])
+        parsed_rows.append(item)
+
+    if not parsed_rows:
+        raise HTTPException(
+            status_code=400,
+            detail="CSV must include race_no,horse_no and at least one of tote_odds,aus_odds,base_form_vs_par",
+        )
+
+    applied = state.storage.upsert_overlays(parsed_rows)
+    state.bump_version()
+    return {"ok": True, "rows_applied": applied, "version": state.version}
+
+
+# -----------------
+# Static SPA Hosting
+# -----------------
+
+if (FRONTEND_DIST / "assets").exists():
+    app.mount("/assets", StaticFiles(directory=str(FRONTEND_DIST / "assets")), name="assets")
+
+
+@app.get("/{full_path:path}", include_in_schema=False)
+def serve_spa(full_path: str) -> Response:
+    if full_path.startswith("api/"):
+        raise HTTPException(status_code=404, detail="API endpoint not found")
+    if FRONTEND_DIST.exists():
+        candidate = FRONTEND_DIST / full_path
+        if full_path and candidate.is_file():
+            return FileResponse(str(candidate))
+        index_file = FRONTEND_DIST / "index.html"
+        if index_file.exists():
+            return FileResponse(str(index_file))
+    return JSONResponse(
+        {
+            "message": "TurfEdge Quant API is running. Build frontend/dist to view the UI.",
+            "health": "/api/health",
+        }
+    )

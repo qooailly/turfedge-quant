@@ -1,0 +1,377 @@
+export type Lang = 'zh' | 'en';
+export type Theme = 'dark' | 'light';
+export type ExecMode = 'Mode A' | 'Mode B' | 'T-2m Lock';
+export type TopSection = 'summary' | 'race' | 'backtest' | 'ledger';
+export type RaceSubTab = 'overview' | 'speedmap' | 'evmatrix';
+
+export interface MeetingQueryParams {
+  mode: ExecMode;
+  bankroll: number;
+  daily_cap: number;
+  kelly: number;
+  rebate: boolean;
+  min_ev: number;
+  turf_rail: number;
+  turf_pace: number;
+  awt_rail: number;
+  awt_pace: number;
+}
+
+export interface SnapshotPoint {
+  time: string;
+  hk_odds: number;
+  pla_odds?: number | null;
+  aus_odds: number | null;
+}
+
+export interface Runner {
+  horse_no: number;
+  horse_name: string;
+  horse_name_zh: string;
+  brand_code: string;
+  draw: number;
+  jockey: string;
+  jockey_zh: string;
+  trainer: string;
+  trainer_zh: string;
+  wt: number;
+  age: number;
+  hk_starts: number;
+  days_since_last_run: number;
+  body_weight_delta: number;
+  official_rating: number;
+  running_style: string;
+  style_group: string;
+  has_prior_speed_figure: boolean;
+  speed_figure_s2_peak3: number | null;
+  stage1_components: {
+    base_form_vs_par: number;
+    lifecycle_conditioning: number;
+    discrete_v1_triggers: number;
+    orthogonal_residuals_net: number;
+    spatial_rail_map_adj: number;
+    drafting_incident_adj: number;
+    connection_surface_delta: number;
+  };
+  orthogonal_residuals: {
+    resid_dist: number;
+    resid_surface: number;
+    resid_going: number;
+  };
+  intraday_adj_breakdown: {
+    static_spatial: number;
+    live_rail_adj: number;
+    live_pace_adj: number;
+  };
+  v1_trigger_flags: string[];
+  ih_index_v1: number;
+  p_model: number;
+  p_public: number;
+  p_aus: number | null;
+  p_final: number;
+  p_top2: number;
+  p_top3: number;
+  p_place: number;
+  fair_win_odds: number;
+  tote_odds: number;
+  place_odds?: number | null;
+  t30_odds: number;
+  open_odds: number;
+  aus_odds: number | null;
+  horse_weight?: number;
+  rating_delta?: number;
+  season_stakes?: string;
+  gear?: string;
+  import_type?: string;
+  best_time?: string;
+  expected_value: number;
+  win_trigger_odds: number;
+  edge_pct: number;
+  model_vs_market_ratio: number;
+  hkausdiff_signal: {
+    overlay_ratio: number;
+    p_hk_norm: number;
+    p_aus_norm: number;
+    steam_tag: string | null;
+    tier: string | null;
+  } | null;
+  steam_tag: string | null;
+  tier: string | null;
+  late_drifter_haircut: boolean;
+  role: string | null;
+  is_public_fav: boolean;
+  tags: string[];
+  kelly_fraction: number;
+  stake_hkd: number;
+  last_200m_split: number;
+  last_200m_fatigue: number;
+  hkdn_ability_rating: string;
+  hkdn_trackwork_rating: string;
+  hkdn_notes_en: string;
+  hkdn_notes_zh: string;
+  spatial_incident_note: string;
+  spatial_incident_note_zh: string;
+  stewards_extract_en: string;
+  stewards_extract_zh: string;
+  vet_summary: {
+    n_prior_vet_events: number;
+    ihr_within_180d: boolean;
+    epistaxis_prior: boolean;
+  };
+  snapshots: SnapshotPoint[];
+  last_6_runs: string;
+  custom_override?: boolean;
+}
+
+export interface PortfolioTicket {
+  pool: 'WIN' | 'QIN' | 'FCT';
+  selection: string;
+  horse_nos: number[];
+  label: string;
+  label_en: string;
+  prob: number;
+  odds: number;
+  ev: number;
+  kelly_fraction: number;
+  preview_stake_hkd: number;
+  stake_hkd: number;
+  status: string;
+  uses_faded_fav: boolean;
+}
+
+export interface RaceData {
+  race_no: number;
+  race_name: string;
+  race_name_zh: string;
+  post_time_hkt: string;
+  venue: string;
+  class: string;
+  class_zh: string;
+  rating_band: string;
+  distance: number;
+  surface: 'Turf' | 'AWT';
+  surface_zh: string;
+  rail_config: string;
+  going: string;
+  going_zh: string;
+  penetrometer: number;
+  clegg_hammer: number;
+  wind_kph: number;
+  pace_regime: string;
+  pace_regime_zh: string;
+  straight_m: number;
+  track_width_m: number;
+  pool_investments?: Record<string, number>;
+  odds_last_update?: string | null;
+  weights: {
+    alpha: number;
+    gamma: number;
+    delta_weight: number;
+    prior_speed_coverage: number;
+    overseas_coverage: number;
+    rationale_zh: string;
+    rationale_en: string;
+  };
+  intraday_bias: {
+    theta_rail: number;
+    theta_pace: number;
+  };
+  hkausdiff: {
+    status: string;
+    overround_hk: number;
+    overround_aus: number | null;
+    qualifying_overlays: Array<{
+      horse_no: number;
+      horse_name: string;
+      horse_name_zh: string;
+      overlay_ratio: number;
+      tote_odds: number;
+      aus_odds: number;
+    }>;
+  };
+  strategy: {
+    decision_status: 'GO' | 'WATCHLIST' | 'PASS';
+    strategy_type: string;
+    fade_favorite: boolean;
+    fade_reasons_zh: string[];
+    fade_reasons_en: string[];
+    public_favorite: {
+      horse_no: number;
+      horse_name: string;
+      horse_name_zh: string;
+      tote_odds: number;
+      p_public: number;
+      p_model: number;
+      expected_value: number;
+      model_vs_market_ratio: number;
+    };
+    value_anchor: {
+      horse_no: number;
+      horse_name: string;
+      horse_name_zh: string;
+      tote_odds: number;
+      p_final: number;
+      p_place: number;
+      expected_value: number;
+    } | null;
+    comparison: {
+      traditional_banker_avg_qin_ev: number;
+      traditional_combos: Array<{ pair: string; odds: number; ev: number }>;
+      turfedge_portfolio_avg_ev: number;
+      ev_uplift: number;
+    };
+    effective_min_ev: number;
+    portfolio_tickets: PortfolioTicket[];
+    total_preview_stake_hkd: number;
+    total_armed_stake_hkd: number;
+    has_steam: boolean;
+  };
+  runners: Runner[];
+  exotic_matrix: {
+    horse_nos: number[];
+    odds_source?: 'HKJC_LIVE' | 'SYNTHETIC';
+    qin_prob: number[][];
+    fct_prob: number[][];
+    live_qin_odds: (number | null)[][];
+    live_fct_odds: (number | null)[][];
+    live_qin_ev: (number | null)[][];
+    live_fct_ev: (number | null)[][];
+    stern_params: { l2: number; l3: number; l4: number };
+  };
+}
+
+export interface MeetingResponse {
+  engine_version: string;
+  data_mode?: 'HKJC_LIVE' | 'OFFLINE_SEED';
+  meeting_date: string;
+  venue: string;
+  venue_zh: string;
+  rail_summary: string;
+  telemetry: {
+    going: string;
+    going_zh: string;
+    penetrometer: number | null;
+    clegg_hammer: number | null;
+    temperature_c?: number | null;
+    rainfall_mm?: number | null;
+    wind_label: string;
+    wind_zh: string;
+    weather: string;
+    weather_zh: string;
+    humidity_pct: number | null;
+  };
+  config: MeetingQueryParams & {
+    bankroll_hkd: number;
+    daily_cap_hkd: number;
+    kelly_fraction_mult: number;
+    rebate_active: boolean;
+    intraday_bias: {
+      Turf: { theta_rail: number; theta_pace: number };
+      AWT: { theta_rail: number; theta_pace: number };
+    };
+  };
+  meeting_summary: {
+    total_races: number;
+    fade_favorite_races: number;
+    pass_races: number;
+    steam_races: number;
+    total_armed_stake_hkd: number;
+    raw_armed_before_cap_hkd: number;
+    daily_cap_utilization: number;
+    daily_cap_scaled: boolean;
+    cap_scale_factor: number;
+    live_pool_total_hkd?: number;
+  };
+  source_status: Record<
+    string,
+    {
+      status: string;
+      detail_zh: string;
+      detail_en: string;
+    }
+  >;
+  races: RaceData[];
+  meta?: {
+    state_version: number;
+    last_synced_at: string;
+    cache_hits: number;
+    cache_misses: number;
+    custom_overlays_count: number;
+    betfair_mode: string;
+  };
+}
+
+export interface BacktestResponse {
+  total_races: number;
+  seasons: string;
+  kpis: {
+    pub_logloss: number;
+    model_logloss: number;
+    final_logloss: number;
+    logloss_delta: number;
+    pub_brier: number;
+    final_brier: number;
+    turfedge_stake_hkd: number;
+    turfedge_pnl_hkd: number;
+    turfedge_roi_pct: number;
+    turfedge_max_drawdown_hkd: number;
+    trad_stake_hkd: number;
+    trad_pnl_hkd: number;
+    trad_roi_pct: number;
+    trad_max_drawdown_hkd: number;
+    passed_races: number;
+    passed_pct: number;
+    fade_fav_races: number;
+    fade_fav_roi_pct: number;
+  };
+  calibration_curve: Array<{ pred: number; pub_actual: number; final_actual: number }>;
+  equity_curve: Array<{
+    race_idx: number;
+    race_date: string;
+    turfedge_pnl: number;
+    turfedge_roi_pct: number;
+    trad_pnl: number;
+    trad_roi_pct: number;
+  }>;
+  surface_breakdown: Array<{
+    surface: string;
+    races: number;
+    pub_logloss: number;
+    final_logloss: number;
+    turfedge_roi_pct: number;
+    trad_roi_pct: number;
+  }>;
+}
+
+export interface LedgerEntry {
+  id: number;
+  meeting_date: string;
+  race_no: number;
+  race_name_zh: string;
+  race_name_en: string;
+  locked_at: string;
+  execution_mode: string;
+  alpha_used: number;
+  strategy_type: string;
+  tickets: PortfolioTicket[];
+  total_stake_hkd: number;
+  avg_ev: number;
+  status: 'LOCKED' | 'SETTLED';
+  result_top4: number[] | null;
+  payout_hkd: number | null;
+  pnl_hkd: number | null;
+  settled_at: string | null;
+}
+
+export interface LedgerResponse {
+  summary: {
+    total_entries: number;
+    locked_count: number;
+    settled_count: number;
+    locked_stake_hkd: number;
+    settled_stake_hkd: number;
+    settled_pnl_hkd: number;
+    settled_roi_pct: number;
+  };
+  entries: LedgerEntry[];
+}

@@ -1,0 +1,19 @@
+# Dependencies & builds
+frontend/node_modules/
+frontend/dist/
+
+# Local SQLite database & runtime caches
+backend/data/*.db
+backend/data/*.db-journal
+backend/data/*.db-wal
+backend/data/*.db-shm
+**/__pycache__/
+*.py[cod]
+*.egg-info/
+
+# Environment & OS files
+.env
+.env.local
+.DS_Store
+*.log
+*.tsbuildinfo
