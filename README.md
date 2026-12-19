@@ -3,8 +3,11 @@
 [![Python 3.12+](https://img.shields.io/badge/Python-3.12+-38bdf8?style=flat-square)](https://www.python.org/)
 [![FastAPI](https://img.shields.io/badge/Backend-FastAPI-10b981?style=flat-square)](https://fastapi.tiangolo.com/)
 [![React 18 + Vite](https://img.shields.io/badge/Frontend-React%2018%20%2B%20Vite-0ea5e9?style=flat-square)](https://vitejs.dev/)
+[![Cloudflare Workers](https://img.shields.io/badge/Live-Cloudflare%20Workers%20%2B%20D1-f38020?style=flat-square)](https://turfedge-quant.hz7dgnyj6w.workers.dev)
 
-針對香港賽馬會（HKJC）賽制設計嘅**全棧量化分析與正 EV 組合優化終端**。已直接接通 **HKJC 官方中英文排位表**、**HKJC GraphQL 即時彩池賠率（WIN / PLA / QIN / FCT）** 同 **香港天文台實時沙田天氣**；如離線或網絡受阻會自動降級至模擬數據模式，唔會崩潰。
+**線上實盤網址**：[https://turfedge-quant.hz7dgnyj6w.workers.dev](https://turfedge-quant.hz7dgnyj6w.workers.dev)（部署於 Cloudflare Workers + Static Assets + Cloudflare D1 HKG 節點）
+
+針對香港賽馬會（HKJC）賽制設計嘅**全棧量化分析與正 EV 組合優化終端**。已直接接通 **HKJC 官方中文/英文排位表**、**HKJC GraphQL 即時彩池賠率（WIN / PLA / QIN / FCT）** 同 **香港天文台實時沙田天氣**；如離線或網絡受阻會自動降級至模擬數據模式，唔會崩潰。
 
 ---
 
@@ -30,6 +33,20 @@
    - **單例 SSE（`GET /api/stream/odds`）** 主動推送最新賠率與心跳，避免多用戶重複打爆 HKJC。
    - **讀寫分離**：讀取公開，寫入／同步／鎖定／結算／CSV 覆蓋上傳受 `X-Admin-Token` 與限流保護（預設本地 Token：`turfedge-local-admin`）。
    - **前端 Code Splitting**：次要分頁採 `React.lazy` 動態拆包，純 Vanilla CSS 支援**繁體中文 / EN** 及**深色 / 淺色主題**。
+
+---
+
+## Cloudflare Workers + D1 雲端架構（線上版）
+
+線上版 [https://turfedge-quant.hz7dgnyj6w.workers.dev](https://turfedge-quant.hz7dgnyj6w.workers.dev) 直接運行於 Cloudflare 邊緣節點（免開機、零冷啟、HKG D1 資料庫）：
+
+- **設定檔**：[`cloudflare.config.ts`](cloudflare.config.ts)（`compatibility_date: "2026-12-19"`，啟用 Logs 與 Traces Observability）
+- **TypeScript Worker**：[`worker/src/`](worker/src/)
+  - `hkjcLive.ts`：改用零重導向（zero-redirect）官方中文排位表網址 `https://racing.hkjc.com/zh-hk/local/information/racecard` 並配合併發上限 4，全賽日 11 場排位＋11 場 GraphQL 賠率＋HKO 天氣共 **23 個 subrequests**（遠低於 Cloudflare 免費版 50 上限）
+  - `quantEngine.ts`：完整移植兩階段 Benter 融合引擎、中文班次動態權重及 240 場示範回測
+  - `d1Storage.ts`：使用 **Cloudflare D1**（`turfedge-quant-db`）持久化 `t2m_audit_ledger`、`custom_overlays` 及 `odds_snapshots`
+  - `index.ts`：邊緣快取（60s）、強 `ETag` / HTTP `304`、Web Crypto timing-safe `X-Admin-Token` 驗證及 `env.ASSETS` SPA 回退
+- **管理密鑰輪換**：預設 `TURFEDGE_ADMIN_TOKEN` 為 `turfedge-local-admin`，可隨時喺 Cloudflare Dashboard 嘅 Worker Secrets 更改。
 
 ---
 

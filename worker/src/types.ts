@@ -1,0 +1,195 @@
+export interface D1PreparedStatement {
+  bind(...values: unknown[]): D1PreparedStatement;
+  all<T = Record<string, unknown>>(): Promise<{ results: T[]; success: boolean }>;
+  first<T = Record<string, unknown>>(colName?: string): Promise<T | null>;
+  run(): Promise<{ success: boolean; meta: { last_row_id?: number; changes?: number } }>;
+}
+
+export interface D1Database {
+  prepare(query: string): D1PreparedStatement;
+  batch<T = unknown>(statements: D1PreparedStatement[]): Promise<Array<{ results: T[]; success: boolean }>>;
+  exec(query: string): Promise<{ count: number; duration: number }>;
+}
+
+export interface Fetcher {
+  fetch(input: RequestInfo | URL, init?: RequestInit): Promise<Response>;
+}
+
+export interface Env {
+  DB: D1Database;
+  ASSETS: Fetcher;
+  TURFEDGE_ADMIN_TOKEN?: string;
+  BETFAIR_APP_KEY?: string;
+}
+
+export interface SnapshotPoint {
+  time: string;
+  hk_odds: number;
+  pla_odds?: number | null;
+  aus_odds: number | null;
+}
+
+export interface VetSummary {
+  n_prior_vet_events: number;
+  ihr_within_180d: boolean;
+  epistaxis_prior: boolean;
+}
+
+export interface RawRunner {
+  horse_no: number;
+  horse_name: string;
+  horse_name_zh: string;
+  brand_code: string;
+  draw: number;
+  jockey: string;
+  jockey_zh: string;
+  trainer: string;
+  trainer_zh: string;
+  wt: number;
+  claim_lbs: number;
+  age: number;
+  hk_starts: number;
+  days_since_last_run: number;
+  horse_weight: number;
+  body_weight_delta: number;
+  official_rating: number;
+  rating_delta: number;
+  season_stakes: string;
+  gear: string;
+  import_type: string;
+  best_time: string;
+  running_style: string;
+  has_prior_speed_figure: boolean;
+  speed_figure_s2_peak3: number | null;
+  base_form_vs_par: number;
+  lifecycle_base: number;
+  discrete_triggers_pts: number;
+  v1_trigger_flags: string[];
+  resid_dist: number;
+  resid_surface: number;
+  going_affinity: number;
+  soft_ground_beta: number;
+  drafting_incident_adj: number;
+  connection_surface_delta: number;
+  ce_logit: number;
+  tote_odds: number;
+  place_odds: number | null;
+  t30_odds: number;
+  open_odds: number;
+  aus_odds: number | null;
+  last_200m_split: number;
+  last_200m_fatigue: number;
+  hkdn_ability_rating: string;
+  hkdn_trackwork_rating: string;
+  hkdn_notes_en: string;
+  hkdn_notes_zh: string;
+  spatial_incident_note: string;
+  spatial_incident_note_zh: string;
+  stewards_extract_en: string;
+  stewards_extract_zh: string;
+  vet_summary: VetSummary;
+  snapshots: SnapshotPoint[];
+  last_6_runs: string;
+  custom_override?: boolean;
+}
+
+export interface RawRace {
+  race_no: number;
+  race_name: string;
+  race_name_zh: string;
+  post_time_hkt: string;
+  venue: string;
+  class: string;
+  class_zh: string;
+  rating_band: string;
+  distance: number;
+  surface: "Turf" | "AWT";
+  surface_zh: string;
+  rail_config: string;
+  going: string;
+  going_zh: string;
+  penetrometer: number;
+  penetrometer_official: number | null;
+  clegg_hammer: number | null;
+  wind_kph: number;
+  pace_regime: string;
+  pace_regime_zh: string;
+  straight_m: number;
+  track_width_m: number;
+  real_qin_odds?: Record<string, number>;
+  real_fct_odds?: Record<string, number>;
+  pool_investments?: Record<string, number>;
+  odds_last_update?: string | null;
+  runners: RawRunner[];
+}
+
+export interface RawMeeting {
+  data_mode: "HKJC_LIVE" | "OFFLINE_SEED";
+  meeting_date: string;
+  venue: string;
+  venue_zh: string;
+  rail_summary: string;
+  telemetry: {
+    going: string;
+    going_zh: string;
+    penetrometer: number | null;
+    clegg_hammer: number | null;
+    temperature_c: number | null;
+    rainfall_mm: number | null;
+    humidity_pct: number | null;
+    weather: string;
+    weather_zh: string;
+    wind_label: string;
+    wind_zh: string;
+    hko_update_time: string | null;
+  };
+  source_status: Record<
+    string,
+    {
+      status: string;
+      detail_zh: string;
+      detail_en: string;
+    }
+  >;
+  races: RawRace[];
+  last_synced_at: string;
+}
+
+export interface MeetingConfig {
+  mode: "Mode A" | "Mode B" | "T-2m Lock";
+  bankroll_hkd: number;
+  daily_cap_hkd: number;
+  kelly_fraction_mult: number;
+  rebate_active: boolean;
+  min_ev: number;
+  intraday_bias: {
+    Turf: { theta_rail: number; theta_pace: number };
+    AWT: { theta_rail: number; theta_pace: number };
+  };
+}
+
+export interface OverlayMap {
+  [key: string]: {
+    tote_odds?: number;
+    aus_odds?: number;
+    base_form_vs_par?: number;
+  };
+}
+
+export interface PortfolioTicket {
+  pool: "WIN" | "QIN" | "FCT";
+  selection: string;
+  horse_nos: number[];
+  label: string;
+  label_en: string;
+  prob: number;
+  odds: number;
+  ev: number;
+  kelly_fraction: number;
+  raw_stake: number;
+  preview_stake_hkd: number;
+  stake_hkd: number;
+  status: string;
+  score: number;
+  uses_faded_fav: boolean;
+}

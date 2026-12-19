@@ -1,6 +1,7 @@
 # Dependencies & builds
 frontend/node_modules/
 frontend/dist/
+worker/dist/
 
 # Local SQLite database & runtime caches
 backend/data/*.db
