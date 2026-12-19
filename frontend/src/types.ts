@@ -2,7 +2,7 @@ export type Lang = 'zh' | 'en';
 export type Theme = 'dark' | 'light';
 export type ExecMode = 'Mode A' | 'Mode B' | 'T-2m Lock';
 export type TopSection = 'summary' | 'race' | 'backtest' | 'ledger';
-export type RaceSubTab = 'overview' | 'speedmap' | 'evmatrix';
+export type RaceSubTab = 'overview' | 'speedmap' | 'evmatrix' | 'simulator';
 
 export interface MeetingQueryParams {
   mode: ExecMode;

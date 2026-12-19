@@ -27,6 +27,9 @@ import {
 // Code-split secondary views into separate chunks
 const SpeedMapView = lazy(() => import('./components/SpeedMapView'));
 const BetBuilderView = lazy(() => import('./components/BetBuilderView'));
+const RaceSimulatorView = lazy(() =>
+  import('./components/RaceSimulatorView').then((m) => ({ default: m.RaceSimulatorView })),
+);
 const ExecutiveSummary = lazy(() => import('./components/ExecutiveSummary'));
 const BacktestCalibration = lazy(() => import('./components/BacktestCalibration'));
 const AuditLedger = lazy(() => import('./components/AuditLedger'));
@@ -327,6 +330,14 @@ export const App: React.FC = () => {
                   >
                     {t(lang, '投注部署 & EV 矩陣', 'Bet Builder & EV')}
                   </button>
+                  <button
+                    id="subtab-simulator"
+                    type="button"
+                    className={`subtab ${raceSubTab === 'simulator' ? 'active' : ''}`}
+                    onClick={() => setRaceSubTab('simulator')}
+                  >
+                    {t(lang, '賽事模擬器', 'Race Simulator')}
+                  </button>
                 </div>
 
                 <div className="race-meta-line">
@@ -372,6 +383,16 @@ export const App: React.FC = () => {
                     params={params}
                     onParamsChange={handleParamsChange}
                     totalDailyArmed={meeting.meeting_summary.total_armed_stake_hkd}
+                    lang={lang}
+                    onToast={showToast}
+                  />
+                </Suspense>
+              )}
+
+              {raceSubTab === 'simulator' && (
+                <Suspense fallback={lazyFallback}>
+                  <RaceSimulatorView
+                    race={activeRace}
                     lang={lang}
                     onToast={showToast}
                   />
