@@ -2,11 +2,12 @@ import React, { useMemo, useState } from 'react';
 import {
   AlertTriangle,
   ArrowUpDown,
-  CheckCircle2,
+  ChevronDown,
+  ChevronUp,
   Lock,
+  ShieldCheck,
   TrendingUp,
   Trophy,
-  Zap,
 } from 'lucide-react';
 import {
   FACTOR_LABELS,
@@ -31,14 +32,29 @@ interface RaceOverviewProps {
   onOpenBetBuilder?: () => void;
 }
 
-type SortKey = 'horse_no' | 'draw' | 'ih_index_v1' | 'p_model' | 'p_public' | 'p_final' | 'p_place' | 'tote_odds' | 'expected_value';
+type SortKey =
+  | 'horse_no'
+  | 'draw'
+  | 'ih_index_v1'
+  | 'p_model'
+  | 'p_public'
+  | 'p_final'
+  | 'p_place'
+  | 'tote_odds'
+  | 'expected_value';
+
+type TableDensity = 'compact' | 'full';
 
 const OddsChart: React.FC<{ runner: Runner; lang: Lang }> = ({ runner, lang }) => {
   const pts = runner.snapshots || [];
   if (pts.length === 0) {
     return (
-      <div style={{ fontSize: 11.5, color: 'var(--text-muted)' }}>
-        {t(lang, '暫未有時間序列快照（點擊右上刷新或等待 SSE 輪詢累積）', 'No snapshot history yet — accumulates as live polls run.')}
+      <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>
+        {t(
+          lang,
+          '暫未有賠率走勢快照（等待自動輪詢累積）',
+          'No snapshot history yet — accumulates as live polls run.',
+        )}
       </div>
     );
   }
@@ -47,24 +63,36 @@ const OddsChart: React.FC<{ runner: Runner; lang: Lang }> = ({ runner, lang }) =
   if (pts.length === 1) {
     return (
       <div>
-        <div style={{ fontSize: 11.5, fontWeight: 700, marginBottom: 6 }}>
-          {t(lang, '即時賠率快照（累積中）', 'Live Odds Snapshot (Recording)')}
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 6 }}>
+          <span style={{ fontSize: 11.5, fontWeight: 700 }}>
+            {t(lang, '即時賠率快照', 'Live Odds Snapshot')}
+          </span>
+          <span className="tag tag-muted mono">{pts[0].time}</span>
         </div>
-        <div style={{ fontSize: 11.5, color: 'var(--text-secondary)', background: 'var(--bg-elevated)', padding: '8px 10px', borderRadius: 6 }}>
-          <span className="mono">{pts[0].time}</span> · HK WIN{' '}
-          <strong className="mono text-sky">{fmtOdds(pts[0].hk_odds)}</strong>
+        <div
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            gap: 12,
+            fontSize: 11.5,
+            color: 'var(--text-secondary)',
+            background: 'var(--bg-canvas)',
+            border: '1px solid var(--border-subtle)',
+            padding: '8px 10px',
+            borderRadius: 4,
+          }}
+        >
+          <span>
+            HK WIN <strong className="mono text-sky">{fmtOdds(pts[0].hk_odds)}</strong>
+          </span>
           {runner.place_odds ? (
-            <>
-              {' '}· PLA <strong className="mono">{fmtOdds(runner.place_odds)}</strong>
-            </>
+            <span>
+              PLA <strong className="mono">{fmtOdds(runner.place_odds)}</strong>
+            </span>
           ) : null}
-          <div style={{ fontSize: 10.5, color: 'var(--text-muted)', marginTop: 3 }}>
-            {t(
-              lang,
-              '每 30 秒自動記錄一次真實 HKJC 賠率至 SQLite，累積 2 點以上自動繪製走勢線。',
-              'Records real HKJC odds to SQLite every 30s; line chart renders once 2+ points exist.',
-            )}
-          </div>
+          <span style={{ marginLeft: 'auto', fontSize: 10.5, color: 'var(--text-muted)' }}>
+            {t(lang, '累積 2 點後繪製走勢', 'Chart after 2+ polls')}
+          </span>
         </div>
       </div>
     );
@@ -75,12 +103,12 @@ const OddsChart: React.FC<{ runner: Runner; lang: Lang }> = ({ runner, lang }) =
   const maxV = Math.max(...allVals) * 1.1;
   const span = Math.max(maxV - minV, 0.5);
 
-  const w = 320;
-  const h = 112;
-  const padL = 34;
-  const padR = 12;
-  const padT = 12;
-  const padB = 22;
+  const w = 340;
+  const h = 108;
+  const padL = 32;
+  const padR = 10;
+  const padT = 10;
+  const padB = 20;
 
   const xOf = (idx: number) => padL + (idx / (pts.length - 1)) * (w - padL - padR);
   const yOf = (val: number) => padT + ((maxV - val) / span) * (h - padT - padB);
@@ -90,25 +118,18 @@ const OddsChart: React.FC<{ runner: Runner; lang: Lang }> = ({ runner, lang }) =
   const ausLine = ausPts
     .map((p) => `${xOf(pts.indexOf(p)).toFixed(1)},${yOf(p.aus_odds as number).toFixed(1)}`)
     .join(' ');
+  const deltaPct = ((pts[pts.length - 1].hk_odds - pts[0].hk_odds) / Math.max(pts[0].hk_odds, 1.0)) * 100;
 
   return (
     <div>
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 6 }}>
         <span style={{ fontSize: 11.5, fontWeight: 700 }}>
-          {t(lang, `賠率走勢 (${pts[0].time} → ${pts[pts.length - 1].time})`, `Odds Trajectory (${pts[0].time} → ${pts[pts.length - 1].time})`)}
+          {t(lang, '即時賠率走勢', 'Live Odds Trajectory')}
         </span>
-        <div style={{ display: 'flex', gap: 10, fontSize: 10.5, color: 'var(--text-secondary)' }}>
-          <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
-            <span style={{ width: 10, height: 2, background: 'var(--accent-sky)' }} />
-            HK Tote
-          </span>
-          {hasAus && (
-            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
-              <span style={{ width: 10, height: 2, background: 'var(--accent-amber)' }} />
-              Betfair/AU
-            </span>
-          )}
-        </div>
+        <span className={`tag mono ${deltaPct <= -5 ? 'tag-emerald' : deltaPct >= 10 ? 'tag-coral' : 'tag-muted'}`}>
+          HK {deltaPct >= 0 ? '+' : ''}
+          {deltaPct.toFixed(0)}%
+        </span>
       </div>
       <svg viewBox={`0 0 ${w} ${h}`} className="svg-chart" role="img" aria-label="Odds trajectory chart">
         {[0, 0.5, 1].map((frac) => {
@@ -123,24 +144,42 @@ const OddsChart: React.FC<{ runner: Runner; lang: Lang }> = ({ runner, lang }) =
             </g>
           );
         })}
-        <polyline fill="none" stroke="var(--accent-sky)" strokeWidth="2" points={hkLine} />
+        <polyline fill="none" stroke="var(--accent-sky)" strokeWidth="1.8" points={hkLine} />
         {hasAus && (
-          <polyline fill="none" stroke="var(--accent-amber)" strokeWidth="2" strokeDasharray="4 2" points={ausLine} />
+          <polyline
+            fill="none"
+            stroke="var(--accent-amber)"
+            strokeWidth="1.8"
+            strokeDasharray="3 2"
+            points={ausLine}
+          />
         )}
         {pts.map((p, i) => (
           <g key={`${p.time}-${i}`}>
-            <circle cx={xOf(i)} cy={yOf(p.hk_odds)} r="2.5" fill="var(--accent-sky)" />
+            <circle cx={xOf(i)} cy={yOf(p.hk_odds)} r="2.2" fill="var(--accent-sky)" />
             {p.aus_odds !== null && (
-              <circle cx={xOf(i)} cy={yOf(p.aus_odds)} r="2.2" fill="var(--accent-amber)" />
-            )}
-            {(i === 0 || i === pts.length - 1 || i === Math.floor(pts.length / 2)) && (
-              <text x={xOf(i)} y={h - 6} textAnchor="middle" fontSize="8.5" fill="var(--text-muted)" className="mono">
-                {p.time}
-              </text>
+              <circle cx={xOf(i)} cy={yOf(p.aus_odds)} r="2" fill="var(--accent-amber)" />
             )}
           </g>
         ))}
       </svg>
+      <div
+        style={{
+          display: 'flex',
+          justifyContent: 'space-between',
+          fontSize: 10,
+          color: 'var(--text-muted)',
+          marginTop: 2,
+        }}
+        className="mono"
+      >
+        <span>
+          HK {fmtOdds(pts[0].hk_odds)} → {fmtOdds(pts[pts.length - 1].hk_odds)}
+        </span>
+        <span>
+          {pts[0].time}–{pts[pts.length - 1].time}
+        </span>
+      </div>
     </div>
   );
 };
@@ -149,7 +188,6 @@ export const RaceOverview: React.FC<RaceOverviewProps> = ({
   race,
   dailyCap,
   totalDailyArmed,
-  empiricalBias,
   lang,
   onLockT2m,
   locking,
@@ -157,9 +195,33 @@ export const RaceOverview: React.FC<RaceOverviewProps> = ({
 }) => {
   const [sortKey, setSortKey] = useState<SortKey>('p_final');
   const [sortDir, setSortDir] = useState<'asc' | 'desc'>('desc');
-  const [showAllFinishers, setShowAllFinishers] = useState<boolean>(false);
+  const [tableDensity, setTableDensity] = useState<TableDensity>('compact');
+  const [showQuantDetails, setShowQuantDetails] = useState<boolean>(false);
+  const [showFinishersTable, setShowFinishersTable] = useState<boolean>(false);
+
+  const lock = race.pre_race_lock;
+  const offRes = race.official_result;
+  const resEv = race.result_evaluation;
+
+  // Derive the calm 1 Banker + 4 Legs strip (immutable lock takes strict priority)
+  const heroPicks = useMemo(() => {
+    const byNo = new Map(race.runners.map((r) => [r.horse_no, r]));
+    if (lock && lock.banker_no !== null) {
+      const b = byNo.get(lock.banker_no);
+      const ls = lock.legs.map((l) => byNo.get(l.horse_no)).filter((x): x is Runner => Boolean(x));
+      if (b) return { isLocked: true, banker: b, legs: ls.slice(0, 4) };
+    }
+    const sorted = [...race.runners].sort((a, b) => b.p_final - a.p_final);
+    const banker = race.strategy.value_anchor
+      ? byNo.get(race.strategy.value_anchor.horse_no) ?? sorted[0]
+      : sorted[0];
+    if (!banker) return { isLocked: false, banker: null, legs: [] as Runner[] };
+    const legs = sorted.filter((r) => r.horse_no !== banker.horse_no).slice(0, 4);
+    return { isLocked: false, banker, legs };
+  }, [race.runners, race.strategy.value_anchor, lock]);
+
   const [selectedHorseNo, setSelectedHorseNo] = useState<number>(() => {
-    return race.strategy.value_anchor?.horse_no ?? race.runners[0]?.horse_no ?? 1;
+    return heroPicks.banker?.horse_no ?? race.runners[0]?.horse_no ?? 1;
   });
 
   const sortedRunners = useMemo(() => {
@@ -189,12 +251,22 @@ export const RaceOverview: React.FC<RaceOverviewProps> = ({
   const w = race.weights;
   const stratLabel = STRATEGY_LABELS[st.strategy_type] ?? { zh: st.strategy_type, en: st.strategy_type };
   const capPct = Math.min(100, (totalDailyArmed / Math.max(dailyCap, 1)) * 100);
-  const empSurf = empiricalBias?.[race.surface];
-  const lock = race.pre_race_lock;
-  const offRes = race.official_result;
-  const resEv = race.result_evaluation;
-  const lockedBankerNo = lock?.banker_no ?? resEv?.banker_no ?? null;
-  const lockedLegSet = new Set(lock ? lock.legs.map((l) => l.horse_no) : resEv?.legs ?? []);
+  const lockedBankerNo = lock?.banker_no ?? resEv?.banker_no ?? heroPicks.banker?.horse_no ?? null;
+  const lockedLegList = lock
+    ? lock.legs.map((l) => l.horse_no)
+    : resEv?.legs ?? heroPicks.legs.map((l) => l.horse_no);
+  const lockedLegSet = new Set(lockedLegList);
+  const finishPosByNo = useMemo(() => {
+    const m = new Map<number, number>();
+    if (offRes) {
+      for (const f of offRes.finishers) {
+        if (f.pos !== null) m.set(f.horse_no, f.pos);
+      }
+    }
+    return m;
+  }, [offRes]);
+  const hasAus = useMemo(() => race.runners.some((x) => x.aus_odds !== null), [race.runners]);
+
   const DIVIDEND_ORDER: Array<[string, string]> = [
     ['WIN', t(lang, '獨贏', 'WIN')],
     ['PLA', t(lang, '位置', 'PLA')],
@@ -206,6 +278,7 @@ export const RaceOverview: React.FC<RaceOverviewProps> = ({
     ['FF', t(lang, '四連環', 'FF')],
     ['QTT', t(lang, '四重彩', 'QTT')],
   ];
+
   const fmtLockedTime = (iso: string) => {
     const dt = new Date(iso);
     if (!Number.isFinite(dt.getTime())) return iso;
@@ -213,95 +286,80 @@ export const RaceOverview: React.FC<RaceOverviewProps> = ({
     return `${String(hkt.getUTCHours()).padStart(2, '0')}:${String(hkt.getUTCMinutes()).padStart(2, '0')} HKT`;
   };
 
+  const rankBadgeZh = (pos: number | undefined) => {
+    if (pos === 1) return t(lang, '冠', '1st');
+    if (pos === 2) return t(lang, '亞', '2nd');
+    if (pos === 3) return t(lang, '季', '3rd');
+    if (pos === 4) return t(lang, '殿', '4th');
+    return null;
+  };
+
+  const materialFactors = activeRunner
+    ? Object.entries(activeRunner.stage1_components).filter(([, val]) => Math.abs(val) >= 0.05)
+    : [];
+  const negligibleFactors = activeRunner
+    ? Object.entries(activeRunner.stage1_components).filter(([, val]) => Math.abs(val) < 0.05)
+    : [];
+
   return (
     <div>
-      {/* Empirical Track Bias Feedback Strip */}
-      {empSurf && (empSurf.today_n > 0 || empSurf.hist_n > 0) && (
-        <div className="emp-bias-strip">
-          <CheckCircle2 size={13} className="text-emerald" />
-          <span>{t(lang, empSurf.note_zh, empSurf.note_en)}</span>
-          <span className="tag tag-emerald" style={{ marginLeft: 'auto' }}>
-            {t(lang, '已自動回饋至未跑場次', 'Auto-applied to upcoming races')}
-          </span>
-        </div>
-      )}
-
-      {/* Pre-Race T-5m~T-3m Immutable Lock Banner */}
-      {lock && (
-        <section className="lock-banner">
-          <div className="lock-banner-head">
-            <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
-              <Lock size={14} className="text-amber" />
-              <strong>
-                {t(
-                  lang,
-                  `臨場作實膽腳（開跑前 ${lock.minutes_before_post !== null ? lock.minutes_before_post.toFixed(1) : '3–5'} 分鐘鎖定 · ${fmtLockedTime(lock.locked_at)}）`,
-                  `Locked Pre-Race Picks (T-${lock.minutes_before_post !== null ? lock.minutes_before_post.toFixed(1) : '3-5'}m · ${fmtLockedTime(lock.locked_at)})`,
-                )}
-              </strong>
-              <span className="tag tag-amber">{t(lang, '賠率與膽腳已永久凍結', 'Frozen Snapshot')}</span>
-            </div>
-          </div>
-          <div className="lock-banner-body">
-            <div className="lock-pick-chip banker">
-              <span className="tag tag-amber">{t(lang, '作實膽', 'Banker')}</span>
-              <strong>#{lock.banker_no} {lock.banker_name_zh}</strong>
-              <span className="mono">{fmtOdds(lock.banker_odds)}</span>
-              {lock.banker_p_final !== null && (
-                <span className="mono text-sky">{fmtPct(lock.banker_p_final, 1)}</span>
-              )}
-            </div>
-            <div className="lock-legs-wrap">
-              <span style={{ fontSize: 11, color: 'var(--text-secondary)', fontWeight: 700 }}>
-                {t(lang, '4 隻作實配腳：', '4 Locked Legs:')}
-              </span>
-              {lock.legs.map((lg) => (
-                <span key={lg.horse_no} className="lock-pick-chip">
-                  <span className="mono" style={{ fontWeight: 700 }}>#{lg.horse_no}</span>
-                  <span>{t(lang, lg.horse_name_zh, lg.horse_name)}</span>
-                  <span className="mono text-muted">{fmtOdds(lg.odds)}</span>
-                </span>
-              ))}
-            </div>
-          </div>
-        </section>
-      )}
-
-      {/* Complete Official HKJC Result & 9-Pool Dividends Panel */}
+      {/* 1. Compact Serene Official Result Panel (only for FINISHED races) */}
       {offRes && (
         <section className="panel result-panel">
           <div className="panel-header" style={{ flexWrap: 'wrap', gap: 8 }}>
             <h2 className="panel-title">
-              <Trophy size={15} className="text-emerald" />
+              <Trophy size={14} className="text-emerald" />
               <span>
                 {t(
                   lang,
-                  `官方完場完整賽果與派彩 · 前四名 ${offRes.top4.join(' - ')}`,
-                  `Official Result & Dividends · Top 4: ${offRes.top4.join(' - ')}`,
+                  `官方完場賽果 · 前四名 ${offRes.top4.join(' - ')}`,
+                  `Official Result · Top 4: ${offRes.top4.join(' - ')}`,
                 )}
               </span>
               <span className="tag tag-emerald">{t(lang, '已永久歸檔', 'Archived')}</span>
               {offRes.sectional_synced ? (
-                <span className="tag tag-sky">{t(lang, '400m分段已回饋', 'Sectionals Synced')}</span>
-              ) : (
-                <span className="tag tag-muted">{t(lang, '待官方發布分段', 'Pending Sectionals')}</span>
-              )}
+                <span className="tag tag-sky">{t(lang, '分段已回饋', 'Sectionals Synced')}</span>
+              ) : null}
             </h2>
 
-            {resEv && (
-              <div style={{ display: 'flex', flexWrap: 'wrap', gap: 5 }}>
-                {resEv.banker_won && <span className="tag tag-amber">{t(lang, `中獨贏 $${resEv.winner_win_div ?? '—'}`, `Banker WIN $${resEv.winner_win_div ?? '—'}`)}</span>}
-                {!resEv.banker_won && resEv.banker_placed && <span className="tag tag-sky">{t(lang, '膽馬入三甲', 'Banker Placed')}</span>}
-                {resEv.qin_1b4l_hit && <span className="tag tag-emerald">{t(lang, `中連贏 $${resEv.qin_1b4l_return}`, `QIN Hit $${resEv.qin_1b4l_return}`)}</span>}
-                {resEv.qpl_1b4l_hits > 0 && <span className="tag tag-emerald">{t(lang, `中位置Q ×${resEv.qpl_1b4l_hits} ($${resEv.qpl_1b4l_return})`, `QPL ×${resEv.qpl_1b4l_hits} ($${resEv.qpl_1b4l_return})`)}</span>}
-                {resEv.tri_1b4l_hit && <span className="tag tag-amber">{t(lang, `中單T $${resEv.tri_1b4l_return}`, `TRI Hit $${resEv.tri_1b4l_return}`)}</span>}
-                {!resEv.has_pre_race_lock && <span className="tag tag-muted">{t(lang, '完場補算檢核', 'Post-race Est Check')}</span>}
-              </div>
-            )}
+            <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 5 }}>
+              {resEv?.banker_won && (
+                <span className="tag tag-amber">
+                  {t(lang, `中獨贏 $${resEv.winner_win_div ?? '—'}`, `WIN $${resEv.winner_win_div ?? '—'}`)}
+                </span>
+              )}
+              {resEv && !resEv.banker_won && resEv.banker_placed && (
+                <span className="tag tag-sky">{t(lang, '膽馬入三甲', 'Banker Placed')}</span>
+              )}
+              {resEv?.qin_1b4l_hit && (
+                <span className="tag tag-emerald">{t(lang, `中連贏 $${resEv.qin_1b4l_return}`, `QIN $${resEv.qin_1b4l_return}`)}</span>
+              )}
+              {resEv && resEv.qpl_1b4l_hits > 0 && (
+                <span className="tag tag-emerald">
+                  {t(lang, `位置Q ×${resEv.qpl_1b4l_hits} $${resEv.qpl_1b4l_return}`, `QPL ×${resEv.qpl_1b4l_hits} $${resEv.qpl_1b4l_return}`)}
+                </span>
+              )}
+              {resEv?.tri_1b4l_hit && (
+                <span className="tag tag-amber">{t(lang, `中單T $${resEv.tri_1b4l_return}`, `TRI $${resEv.tri_1b4l_return}`)}</span>
+              )}
+              {resEv && !resEv.has_pre_race_lock && (
+                <span className="tag tag-muted">{t(lang, '完場補算檢核', 'Post-race Est')}</span>
+              )}
+              <button
+                type="button"
+                className="btn"
+                style={{ padding: '2px 8px', fontSize: 10.5 }}
+                onClick={() => setShowFinishersTable((v) => !v)}
+              >
+                {showFinishersTable
+                  ? t(lang, '收起名次', 'Hide Order')
+                  : t(lang, `展開全部 ${offRes.finishers.length} 匹完整名次`, `All ${offRes.finishers.length} Finishers`)}
+                {showFinishersTable ? <ChevronUp size={11} /> : <ChevronDown size={11} />}
+              </button>
+            </div>
           </div>
 
-          <div className="panel-body" style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
-            {/* Top-4 Podium */}
+          <div className="panel-body" style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
             <div className="podium-grid">
               {offRes.finishers
                 .filter((f) => f.pos !== null && f.pos >= 1 && f.pos <= 4)
@@ -313,90 +371,78 @@ export const RaceOverview: React.FC<RaceOverviewProps> = ({
                     <div key={`${f.pos}-${f.horse_no}`} className={`podium-card rank-${f.pos}`}>
                       <div className="podium-rank">
                         {t(lang, `第 ${f.pos} 名`, `#${f.pos}`)}
-                        {isB && <span className="tag tag-amber" style={{ marginLeft: 6 }}>{t(lang, '膽', 'B')}</span>}
-                        {!isB && isL && <span className="tag tag-sky" style={{ marginLeft: 6 }}>{t(lang, '腳', 'L')}</span>}
+                        {isB && (
+                          <span className="tag tag-amber" style={{ marginLeft: 5 }}>
+                            {t(lang, '膽', 'B')}
+                          </span>
+                        )}
+                        {!isB && isL && (
+                          <span className="tag tag-sky" style={{ marginLeft: 5 }}>
+                            {t(lang, '腳', 'L')}
+                          </span>
+                        )}
+                        <span className="mono text-muted" style={{ marginLeft: 'auto', fontSize: 10.5 }}>
+                          {f.win_odds ?? '—'}x
+                        </span>
                       </div>
                       <div className="podium-horse">
                         <span className="mono">#{f.horse_no}</span> {f.horse_name_zh}
                       </div>
                       <div className="podium-meta mono">
-                        {f.jockey_zh} · {t(lang, `${f.draw ?? '—'}檔`, `D${f.draw ?? '—'}`)} · {f.finish_time} · {f.win_odds ?? '—'}倍
+                        {f.jockey_zh} · {f.draw ?? '—'}{t(lang, '檔', 'D')} · {f.finish_time}
+                        {f.running_pos ? ` · ${f.running_pos}` : ''}
                       </div>
-                      {f.running_pos && (
-                        <div className="podium-meta mono text-muted">
-                          {t(lang, '走位', 'Pos')}: {f.running_pos}
-                        </div>
-                      )}
                     </div>
                   );
                 })}
             </div>
 
-            {/* Official 9-Pool Dividends Grid */}
-            <div>
-              <div style={{ fontSize: 11.5, fontWeight: 700, marginBottom: 6, color: 'var(--text-secondary)' }}>
-                {t(lang, '官方派彩表（每注 HK$10）', 'Official HKJC Dividends (per HK$10 unit)')}
-              </div>
-              <div className="dividend-grid">
-                {DIVIDEND_ORDER.map(([code, label]) => {
-                  const list = offRes.dividends[code] || [];
-                  if (!list.length) return null;
-                  return (
-                    <div key={code} className="dividend-card">
-                      <div className="dividend-pool">{label}</div>
-                      {list.map((d, idx) => (
-                        <div key={`${code}-${idx}`} className="dividend-row mono">
-                          <span className="text-secondary">{d.comb}</span>
-                          <strong className="text-emerald">${d.dividend.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</strong>
-                        </div>
-                      ))}
-                    </div>
-                  );
-                })}
-              </div>
+            {/* Single-row 9-pool dividends strip on desktop */}
+            <div className="dividend-grid">
+              {DIVIDEND_ORDER.map(([code, label]) => {
+                const list = offRes.dividends[code] || [];
+                if (!list.length) return null;
+                return (
+                  <div key={code} className="dividend-card">
+                    <div className="dividend-pool">{label}</div>
+                    {list.map((d, idx) => (
+                      <div key={`${code}-${idx}`} className="dividend-row mono">
+                        <span className="text-muted">{d.comb}</span>
+                        <strong className="text-emerald">
+                          ${d.dividend.toLocaleString('en-US', { minimumFractionDigits: d.dividend % 1 === 0 ? 0 : 1, maximumFractionDigits: 1 })}
+                        </strong>
+                      </div>
+                    ))}
+                  </div>
+                );
+              })}
             </div>
 
-            {/* Full Finishing Order Table */}
-            <div>
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 6 }}>
-                <span style={{ fontSize: 11.5, fontWeight: 700, color: 'var(--text-secondary)' }}>
-                  {t(lang, `全場完整名次（共 ${offRes.finishers.length} 匹）`, `Full Finishing Order (${offRes.finishers.length} runners)`)}
-                </span>
-                {offRes.finishers.length > 6 && (
-                  <button
-                    type="button"
-                    className="btn"
-                    style={{ padding: '3px 9px', fontSize: 11 }}
-                    onClick={() => setShowAllFinishers((v) => !v)}
-                  >
-                    {showAllFinishers
-                      ? t(lang, '收起名次', 'Collapse')
-                      : t(lang, `展開全部 ${offRes.finishers.length} 匹`, `Show All ${offRes.finishers.length}`)}
-                  </button>
-                )}
-              </div>
-              <div className="table-scroll">
+            {/* Full 14-horse Finishing Order (collapsed by default for calm overview) */}
+            {showFinishersTable && (
+              <div className="table-scroll" style={{ borderTop: '1px solid var(--border-subtle)', paddingTop: 8 }}>
                 <table className="data-table">
                   <thead>
                     <tr>
                       <th>{t(lang, '名次', 'Pos')}</th>
                       <th>{t(lang, '馬號 / 馬名', 'Horse')}</th>
                       <th>{t(lang, '騎師 / 練馬師', 'J / T')}</th>
-                      <th className="num-col">{t(lang, '檔位', 'Draw')}</th>
-                      <th>{t(lang, '頭馬距離', 'Margin')}</th>
+                      <th className="num-col">{t(lang, '檔', 'Dr')}</th>
+                      <th>{t(lang, '距離', 'Margin')}</th>
                       <th>{t(lang, '沿途走位', 'Run Pos')}</th>
-                      <th className="num-col">{t(lang, '完成時間', 'Time')}</th>
-                      <th className="num-col">{t(lang, '獨贏賠率', 'Win Odds')}</th>
+                      <th className="num-col">{t(lang, '時間', 'Time')}</th>
+                      <th className="num-col">{t(lang, '賠率', 'Odds')}</th>
                     </tr>
                   </thead>
                   <tbody>
-                    {(showAllFinishers ? offRes.finishers : offRes.finishers.slice(0, 6)).map((f) => {
+                    {offRes.finishers.map((f) => {
                       const isB = lockedBankerNo === f.horse_no;
                       const isL = lockedLegSet.has(f.horse_no);
                       return (
                         <tr
                           key={`fin-${f.horse_no}-${f.pos_label}`}
                           className={isB ? 'res-row-banker' : isL ? 'res-row-leg' : ''}
+                          onClick={() => setSelectedHorseNo(f.horse_no)}
                         >
                           <td className="mono" style={{ fontWeight: 700 }}>{f.pos_label}</td>
                           <td>
@@ -405,350 +451,535 @@ export const RaceOverview: React.FC<RaceOverviewProps> = ({
                             {isB && <span className="tag tag-amber" style={{ marginLeft: 5 }}>{t(lang, '膽', 'B')}</span>}
                             {!isB && isL && <span className="tag tag-sky" style={{ marginLeft: 5 }}>{t(lang, '腳', 'L')}</span>}
                           </td>
-                          <td style={{ fontSize: 11.5 }}>{f.jockey_zh} / {f.trainer_zh}</td>
-                          <td className="num-col mono">{f.draw ?? '—'}</td>
-                          <td className="mono" style={{ fontSize: 11.5 }}>{f.margin || '—'}</td>
-                          <td className="mono" style={{ fontSize: 11.5 }}>{f.running_pos || '—'}</td>
-                          <td className="num-col mono">{f.finish_time || '—'}</td>
-                          <td className="num-col mono">{f.win_odds !== null ? f.win_odds.toFixed(1) : '—'}</td>
+                          <td style={{ fontSize: 11, color: 'var(--text-secondary)' }}>{f.jockey_zh} / {f.trainer_zh}</td>
+                          <td className="num-col">{f.draw ?? '—'}</td>
+                          <td className="mono" style={{ fontSize: 11 }}>{f.margin || '—'}</td>
+                          <td className="mono" style={{ fontSize: 11 }}>{f.running_pos || '—'}</td>
+                          <td className="num-col">{f.finish_time || '—'}</td>
+                          <td className="num-col">{f.win_odds !== null ? f.win_odds.toFixed(1) : '—'}</td>
                         </tr>
                       );
                     })}
                   </tbody>
                 </table>
               </div>
-            </div>
+            )}
           </div>
         </section>
       )}
 
-      {/* Dynamic alpha/gamma strip */}
-      <div className="alpha-strip">
-        <div className="alpha-bar-wrap">
-          <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 12, fontWeight: 700 }}>
-            <span>
-              {t(lang, '動態兩階段權重', 'Dynamic Stage-2 Fusion')}:{' '}
-              <span className="mono text-sky">α {(w.alpha * 100).toFixed(1)}%</span>{' '}
-              <span className="text-muted">{t(lang, '模型', 'Model')}</span> ·{' '}
-              <span className="mono">γ {(w.gamma * 100).toFixed(1)}%</span>{' '}
-              <span className="text-muted">{t(lang, '彩池', 'Pool')}</span> ·{' '}
-              <span className="mono text-amber">δ {(w.delta_weight * 100).toFixed(0)}%</span>{' '}
-              <span className="text-muted">{t(lang, '落飛', 'Steam')}</span>
-            </span>
-            <span className="mono text-secondary" style={{ fontSize: 11.5 }}>
-              {t(lang, '往績覆蓋', 'Speed Cov')} {(w.prior_speed_coverage * 100).toFixed(0)}%
-            </span>
-          </div>
-          <div className="alpha-track">
-            <div className="alpha-seg-model" style={{ width: `${w.alpha * 100}%` }} />
-            <div className="alpha-seg-market" style={{ width: `${w.gamma * 100}%` }} />
-          </div>
-          <div className="alpha-reason">{t(lang, w.rationale_zh, w.rationale_en)}</div>
-        </div>
-
-        <div style={{ minWidth: 190 }}>
-          <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 11, color: 'var(--text-secondary)' }}>
-            <span>{t(lang, '全日注碼上限', 'Daily Cap Usage')}</span>
-            <span className="mono">
-              {fmtHkd(totalDailyArmed)} / {fmtHkd(dailyCap)}
-            </span>
-          </div>
-          <div className="cap-meter">
-            <div
-              className={`cap-meter-fill ${capPct >= 95 ? 'full' : capPct >= 75 ? 'warn' : ''}`}
-              style={{ width: `${capPct}%` }}
-            />
-          </div>
-        </div>
-      </div>
-
-      {/* Strategy Decision + Comparison Grid */}
-      <div className="strategy-grid">
-        <section className="panel">
-          <div className="panel-header">
-            <h2 className="panel-title">
-              <TrendingUp size={14} className={st.decision_status === 'PASS' ? 'text-muted' : 'text-emerald'} />
-              <span>{t(lang, '正 EV 凱利組合建議', 'Positive-EV Kelly Portfolio')}</span>
-              <span
-                className={`tag ${
-                  st.decision_status === 'GO'
-                    ? 'tag-emerald'
-                    : st.decision_status === 'WATCHLIST'
-                    ? 'tag-amber'
-                    : 'tag-muted'
-                }`}
-              >
-                {st.decision_status}
-              </span>
-              <span className={`tag ${st.fade_favorite ? 'tag-coral' : 'tag-sky'}`}>
-                {t(lang, stratLabel.zh, stratLabel.en)}
-              </span>
-            </h2>
-
-            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
-              {onOpenBetBuilder && (
-                <button
-                  type="button"
-                  className="btn no-print"
-                  onClick={onOpenBetBuilder}
-                >
-                  <span>{t(lang, '全彩池投注部署 →', 'Bet Builder →')}</span>
-                </button>
+      {/* 2. Hero 5-Card Strip: 1 Banker + 4 Legs */}
+      {heroPicks.banker && (
+        <section className="picks-section" aria-label="Banker and 4 Legs">
+          <div className="picks-section-head">
+            <span className="picks-section-title">
+              {heroPicks.isLocked ? (
+                <Lock size={12} className="text-amber" />
+              ) : (
+                <ShieldCheck size={12} className="text-sky" />
               )}
-              <button
-                id="lock-t2m-btn"
-                type="button"
-                className="btn btn-primary no-print"
-                onClick={() => onLockT2m(race.race_no)}
-                disabled={locking}
-              >
-                <Lock size={12} />
-                <span>{locking ? t(lang, '寫入中…', 'Locking…') : t(lang, '鎖定 T-2m 寫入帳本', 'Lock T-2m to Ledger')}</span>
-              </button>
-            </div>
+              <span>
+                {heroPicks.isLocked && lock
+                  ? t(
+                      lang,
+                      `R${race.race_no} 臨場作實膽腳（T-${lock.minutes_before_post?.toFixed(1) ?? '3-5'}m · ${fmtLockedTime(lock.locked_at)}）`,
+                      `R${race.race_no} Locked Picks (T-${lock.minutes_before_post?.toFixed(1) ?? '3-5'}m · ${fmtLockedTime(lock.locked_at)})`,
+                    )
+                  : t(lang, `R${race.race_no} 膽馬 ＋ 4 隻配腳（連贏 / 二重彩 / 單T / 四重彩）`, `R${race.race_no} Banker + 4 Legs`)}
+              </span>
+            </span>
+            <span className="mono" style={{ fontSize: 11, color: 'var(--text-muted)' }}>
+              {t(lang, '模型 α', 'Model α')} {(w.alpha * 100).toFixed(0)}% · {t(lang, '彩池 γ', 'Pool γ')} {(w.gamma * 100).toFixed(0)}%
+              {race.pool_investments && (race.pool_investments.WIN || race.pool_investments.QIN)
+                ? ` · ${t(lang, '彩池', 'Pool')} ${fmtHkd((race.pool_investments.WIN || 0) + (race.pool_investments.PLA || 0) + (race.pool_investments.QIN || 0) + (race.pool_investments.FCT || 0))}`
+                : ''}
+            </span>
           </div>
 
-          <div className="panel-body">
-            {st.portfolio_tickets.length === 0 ? (
-              <div style={{ padding: '14px 4px', color: 'var(--text-secondary)', fontSize: 12.5 }}>
-                {t(
-                  lang,
-                  `本場目前無組合高於最小 EV 門檻 (${st.effective_min_ev.toFixed(2)})。嚴格執行紀律：0 注觀望（PASS），絕不強行湊單。`,
-                  `No tickets clear the minimum EV gate (${st.effective_min_ev.toFixed(2)}). Strict discipline: PASS with $0 stake.`,
-                )}
-              </div>
-            ) : (
-              <div className="ticket-list">
-                {st.portfolio_tickets.map((tk) => (
-                  <div key={`${tk.pool}-${tk.selection}`} className="ticket-row">
-                    <span className={`tag ${tk.pool === 'WIN' ? 'tag-sky' : tk.pool === 'QIN' ? 'tag-emerald' : 'tag-amber'}`}>
-                      {tk.pool}
-                    </span>
-                    <div className="ticket-label">
-                      {t(lang, tk.label, tk.label_en)}
-                      {tk.uses_faded_fav && (
-                        <span className="tag tag-coral" style={{ marginLeft: 6 }}>
-                          {t(lang, '含大熱但高EV', 'Fav Overlay')}
-                        </span>
+          <div className="picks-strip">
+            {[heroPicks.banker, ...heroPicks.legs].map((r, idx) => {
+              const isBanker = idx === 0;
+              const isSel = activeRunner?.horse_no === r.horse_no;
+              const finPos = finishPosByNo.get(r.horse_no);
+              const finLabel = rankBadgeZh(finPos);
+              return (
+                <button
+                  key={r.horse_no}
+                  type="button"
+                  className={`pick-card ${isBanker ? 'banker' : ''} ${isSel ? 'selected' : ''}`}
+                  onClick={() => setSelectedHorseNo(r.horse_no)}
+                >
+                  <div className="pick-card-top">
+                    <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+                      <span className={`tag ${isBanker ? 'tag-amber' : 'tag-muted'}`}>
+                        {isBanker
+                          ? heroPicks.isLocked
+                            ? t(lang, '作實膽', 'LOCKED')
+                            : t(lang, '膽', 'BANKER')
+                          : t(lang, `腳 ${idx}`, `L${idx}`)}
+                      </span>
+                      {finLabel && (
+                        <span className={`tag ${finPos === 1 ? 'tag-amber' : 'tag-emerald'}`}>{finLabel}</span>
                       )}
-                    </div>
-                    <span className="mono text-secondary hide-sm" title="Prob">
-                      {fmtPct(tk.prob, 1)}
                     </span>
-                    <span className="mono" title="Odds">
-                      {fmtOdds(tk.odds)}x
-                    </span>
-                    <span className="mono text-emerald hide-sm" title="Expected Value">
-                      EV {fmtEv(tk.ev)}
-                    </span>
-                    <span className="mono" style={{ textAlign: 'right', fontWeight: 700 }}>
-                      {tk.stake_hkd > 0 ? fmtHkd(tk.stake_hkd) : `${fmtHkd(tk.preview_stake_hkd)}*`}
+                    <span className="mono">
+                      {r.draw}{t(lang, '檔', 'D')} · {STYLE_LABELS[r.running_style]?.[lang] ?? r.running_style}
                     </span>
                   </div>
-                ))}
-                <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 11.5, color: 'var(--text-secondary)', marginTop: 4 }}>
-                  <span>
-                    {st.portfolio_tickets.some((t) => t.stake_hkd === 0)
-                      ? t(lang, '* 早盤 Mode A 僅顯示預覽注碼，切至 Mode B / T-2m 才會武裝落注', '* Mode A shows preview stakes only; switch to Mode B / T-2m to arm')
-                      : t(lang, `已按分數凱利武裝 ${st.portfolio_tickets.length} 注`, `${st.portfolio_tickets.length} tickets armed via fractional Kelly`)}
-                  </span>
-                  <span className="mono" style={{ fontWeight: 700, color: 'var(--text-primary)' }}>
-                    {t(lang, '合計', 'Total')}: {fmtHkd(st.total_armed_stake_hkd > 0 ? st.total_armed_stake_hkd : st.total_preview_stake_hkd)}
-                  </span>
-                </div>
-              </div>
-            )}
+
+                  <div className="pick-card-mid">
+                    <span className="pick-num-box">#{r.horse_no}</span>
+                    <div className="pick-prob-block">
+                      <div className="pick-prob-main">{fmtPct(r.p_final, 1)}</div>
+                      <div className="pick-prob-sub">
+                        {t(lang, '模型', 'Mod')} {fmtPct(r.p_model, 1)}
+                      </div>
+                    </div>
+                  </div>
+
+                  <div>
+                    <div className="pick-horse-name">{t(lang, r.horse_name_zh, r.horse_name)}</div>
+                    <div className="pick-connections">
+                      {t(lang, `${r.jockey_zh} / ${r.trainer_zh}`, `${r.jockey} / ${r.trainer}`)}
+                    </div>
+                  </div>
+
+                  <div className="pick-card-foot">
+                    <span>
+                      {t(lang, '合理', 'Fair')} <strong>{fmtOdds(r.fair_win_odds)}</strong>
+                    </span>
+                    <span>
+                      {t(lang, '獨', 'W')} <strong>{fmtOdds(r.tote_odds)}</strong>
+                    </span>
+                    <span>
+                      {hasAus ? 'AU' : t(lang, '位', 'P')}{' '}
+                      <strong>{hasAus ? fmtOdds(r.aus_odds) : fmtOdds(r.place_odds)}</strong>
+                    </span>
+                  </div>
+                </button>
+              );
+            })}
           </div>
         </section>
+      )}
 
-        {/* Fade-Favorite vs Traditional Comparison */}
-        <section className="panel">
-          <div className="panel-header">
-            <h2 className="panel-title">
-              <AlertTriangle size={14} className={st.fade_favorite ? 'text-coral' : 'text-sky'} />
-              <span>{t(lang, '傳統大熱膽 vs TurfEdge 組合', 'Traditional Fav Banker vs TurfEdge')}</span>
-            </h2>
-          </div>
-          <div className="panel-body">
-            <div className="comparison-metrics">
-              <div className="metric-box">
-                <div className="metric-label">{t(lang, '傳統大熱連贏平均 EV', 'Trad. Fav QIN Avg EV')}</div>
-                <div className={`metric-value ${st.comparison.traditional_banker_avg_qin_ev >= 1 ? 'text-emerald' : 'text-coral'}`}>
-                  {fmtEv(st.comparison.traditional_banker_avg_qin_ev)}
-                </div>
-                <div className="metric-sub">
-                  #{st.public_favorite.horse_no} {t(lang, st.public_favorite.horse_name_zh, st.public_favorite.horse_name)}
-                </div>
-              </div>
+      {/* 3. Single-Line Action Call Bar (with progressive disclosure for Quant Details) */}
+      <div className="action-call-bar">
+        <div className="action-call-left">
+          <span
+            className={`tag ${
+              offRes
+                ? 'tag-emerald'
+                : heroPicks.isLocked
+                ? 'tag-amber'
+                : st.decision_status === 'GO'
+                ? 'tag-emerald'
+                : st.decision_status === 'WATCHLIST'
+                ? 'tag-amber'
+                : 'tag-sky'
+            }`}
+          >
+            {t(lang, '策略摘要', 'Action Call')}
+          </span>
+          {heroPicks.banker && (
+            <span className="mono">
+              <strong>{t(lang, '膽', 'B')} #{heroPicks.banker.horse_no}</strong>
+              {heroPicks.legs.length > 0 && (
+                <>
+                  {' '}
+                  / {t(lang, '腳', 'L')} {heroPicks.legs.map((l) => `#${l.horse_no}`).join(', ')}
+                </>
+              )}
+            </span>
+          )}
+          <span>·</span>
+          <span>
+            {st.decision_status === 'PASS'
+              ? t(lang, '無高於門檻正 EV（觀望 $0）', 'No EV+ edge (PASS $0)')
+              : `${t(lang, stratLabel.zh, stratLabel.en)} · ${st.portfolio_tickets.length} ${t(lang, '注', 'tix')} ${fmtHkd(st.total_armed_stake_hkd > 0 ? st.total_armed_stake_hkd : st.total_preview_stake_hkd)}`}
+          </span>
+          {st.fade_favorite && (
+            <span className="tag tag-coral">{t(lang, '建議飛大熱', 'Fade Fav')}</span>
+          )}
+          {!offRes && !heroPicks.isLocked && (
+            <>
+              <span>·</span>
+              <span style={{ color: 'var(--text-muted)' }}>
+                {t(lang, '開跑前 3–5 分鐘自動作實', 'Auto-locks T-5m to T-3m')}
+              </span>
+            </>
+          )}
+        </div>
 
-              <div className="metric-box">
-                <div className="metric-label">{t(lang, 'TurfEdge 組合平均 EV', 'TurfEdge Avg EV')}</div>
-                <div className={`metric-value ${st.comparison.turfedge_portfolio_avg_ev >= 1 ? 'text-emerald' : 'text-muted'}`}>
-                  {st.comparison.turfedge_portfolio_avg_ev > 0 ? fmtEv(st.comparison.turfedge_portfolio_avg_ev) : 'PASS'}
-                </div>
-                <div className="metric-sub">
-                  {st.value_anchor
-                    ? `${t(lang, '值博膽', 'Anchor')} #${st.value_anchor.horse_no}`
-                    : t(lang, '無單膽 / 觀望', 'No single anchor')}
-                </div>
-              </div>
-
-              <div className="metric-box">
-                <div className="metric-label">{t(lang, 'EV 提升幅度', 'EV Uplift')}</div>
-                <div className={`metric-value ${st.comparison.ev_uplift > 0 ? 'text-emerald' : 'text-muted'}`}>
-                  {st.comparison.ev_uplift > 0 ? `+${(st.comparison.ev_uplift * 100).toFixed(0)}%` : '—'}
-                </div>
-                <div className="metric-sub">{t(lang, '相對大熱 1B+4L', 'vs Fav 1B+4L')}</div>
-              </div>
-            </div>
-
-            {st.fade_favorite ? (
-              <div style={{ fontSize: 12, padding: '8px 10px', borderRadius: 6, background: 'var(--accent-coral-bg)', color: 'var(--text-primary)' }}>
-                <strong className="text-coral">{t(lang, '自動觸發飛大熱：', 'Auto Fade-Favorite Active: ')}</strong>
-                {t(lang, st.fade_reasons_zh.join(' · '), st.fade_reasons_en.join(' · '))}
-                <div style={{ fontSize: 11, color: 'var(--text-secondary)', marginTop: 3 }}>
-                  {t(
-                    lang,
-                    `公眾大熱 #${st.public_favorite.horse_no} 獨贏 ${fmtOdds(st.public_favorite.tote_odds)}（彩池 ${fmtPct(st.public_favorite.p_public)} vs 模型 ${fmtPct(st.public_favorite.p_model)}）`,
-                    `Public fav #${st.public_favorite.horse_no} @ ${fmtOdds(st.public_favorite.tote_odds)} (Market ${fmtPct(st.public_favorite.p_public)} vs Model ${fmtPct(st.public_favorite.p_model)})`,
-                  )}
-                </div>
-              </div>
-            ) : (
-              <div style={{ fontSize: 12, padding: '8px 10px', borderRadius: 6, background: 'var(--bg-elevated)', color: 'var(--text-secondary)' }}>
-                {t(
-                  lang,
-                  `大熱 #${st.public_favorite.horse_no} 定價未明顯過熱（EV ${fmtEv(st.public_favorite.expected_value)} · 模型/彩池比 ${st.public_favorite.model_vs_market_ratio.toFixed(2)}），仍只以正 EV 門檻決定是否落注。`,
-                  `Public fav #${st.public_favorite.horse_no} is reasonably priced (EV ${fmtEv(st.public_favorite.expected_value)}), still strictly filtered by EV gate.`,
-                )}
-              </div>
-            )}
-          </div>
-        </section>
+        <div className="action-call-right">
+          <button
+            type="button"
+            className="btn"
+            onClick={() => setShowQuantDetails((v) => !v)}
+          >
+            <span>{t(lang, '量化詳情', 'Quant Details')}</span>
+            {showQuantDetails ? <ChevronUp size={12} /> : <ChevronDown size={12} />}
+          </button>
+          {onOpenBetBuilder && (
+            <button type="button" className="btn no-print" onClick={onOpenBetBuilder}>
+              <span>{t(lang, '投注部署 →', 'Bet Builder →')}</span>
+            </button>
+          )}
+          <button
+            id="lock-t2m-btn"
+            type="button"
+            className="btn btn-primary no-print"
+            onClick={() => onLockT2m(race.race_no)}
+            disabled={locking}
+          >
+            <Lock size={11} />
+            <span>{locking ? t(lang, '鎖定中…', 'Locking…') : t(lang, '鎖定帳本', 'Lock Ledger')}</span>
+          </button>
+        </div>
       </div>
 
-      {/* Main Table + Inspector */}
+      {/* Expandable Quant Details Drawer (Alpha Bar + Kelly Portfolio + Fade-Fav Comparison) */}
+      {showQuantDetails && (
+        <div className="quant-drawer">
+          <div className="alpha-strip">
+            <div className="alpha-bar-wrap">
+              <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 11.5, fontWeight: 700 }}>
+                <span>
+                  {t(lang, '動態兩階段權重', 'Dynamic Stage-2 Fusion')}:{' '}
+                  <span className="mono text-sky">α {(w.alpha * 100).toFixed(1)}%</span> ·{' '}
+                  <span className="mono">γ {(w.gamma * 100).toFixed(1)}%</span> ·{' '}
+                  <span className="mono text-amber">δ {(w.delta_weight * 100).toFixed(0)}%</span>
+                </span>
+                <span className="mono text-muted" style={{ fontSize: 11 }}>
+                  {t(lang, '往績覆蓋', 'Speed Cov')} {(w.prior_speed_coverage * 100).toFixed(0)}%
+                </span>
+              </div>
+              <div className="alpha-track">
+                <div className="alpha-seg-model" style={{ width: `${w.alpha * 100}%` }} />
+                <div className="alpha-seg-market" style={{ width: `${w.gamma * 100}%` }} />
+              </div>
+              <div className="alpha-reason">{t(lang, w.rationale_zh, w.rationale_en)}</div>
+            </div>
+
+            <div style={{ minWidth: 185 }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 11, color: 'var(--text-secondary)' }}>
+                <span>{t(lang, '全日注碼上限', 'Daily Cap')}</span>
+                <span className="mono">
+                  {fmtHkd(totalDailyArmed)} / {fmtHkd(dailyCap)}
+                </span>
+              </div>
+              <div className="cap-meter">
+                <div
+                  className={`cap-meter-fill ${capPct >= 95 ? 'full' : capPct >= 75 ? 'warn' : ''}`}
+                  style={{ width: `${capPct}%` }}
+                />
+              </div>
+            </div>
+          </div>
+
+          <div className="strategy-grid">
+            <section className="panel">
+              <div className="panel-header">
+                <h2 className="panel-title">
+                  <TrendingUp size={13} className={st.decision_status === 'PASS' ? 'text-muted' : 'text-emerald'} />
+                  <span>{t(lang, '正 EV 凱利組合建議', 'Positive-EV Kelly Portfolio')}</span>
+                  <span className={`tag ${st.decision_status === 'GO' ? 'tag-emerald' : st.decision_status === 'WATCHLIST' ? 'tag-amber' : 'tag-muted'}`}>
+                    {st.decision_status}
+                  </span>
+                </h2>
+              </div>
+              <div className="panel-body">
+                {st.portfolio_tickets.length === 0 ? (
+                  <div style={{ fontSize: 12, color: 'var(--text-secondary)' }}>
+                    {t(
+                      lang,
+                      `本場目前無組合高於最小 EV 門檻 (${st.effective_min_ev.toFixed(2)})。嚴格執行紀律：0 注觀望（PASS）。`,
+                      `No tickets clear min EV gate (${st.effective_min_ev.toFixed(2)}). Strict PASS.`,
+                    )}
+                  </div>
+                ) : (
+                  <div className="ticket-list">
+                    {st.portfolio_tickets.map((tk) => (
+                      <div key={`${tk.pool}-${tk.selection}`} className="ticket-row">
+                        <span className={`tag ${tk.pool === 'WIN' ? 'tag-sky' : tk.pool === 'QIN' ? 'tag-emerald' : 'tag-amber'}`}>
+                          {tk.pool}
+                        </span>
+                        <div className="ticket-label">
+                          {t(lang, tk.label, tk.label_en)}
+                          {tk.uses_faded_fav && (
+                            <span className="tag tag-coral" style={{ marginLeft: 5 }}>
+                              {t(lang, '大熱正EV', 'Fav EV+')}
+                            </span>
+                          )}
+                        </div>
+                        <span className="mono text-secondary hide-sm">{fmtPct(tk.prob, 1)}</span>
+                        <span className="mono">{fmtOdds(tk.odds)}x</span>
+                        <span className="mono text-emerald hide-sm">EV {fmtEv(tk.ev)}</span>
+                        <span className="mono" style={{ textAlign: 'right', fontWeight: 700 }}>
+                          {tk.stake_hkd > 0 ? fmtHkd(tk.stake_hkd) : `${fmtHkd(tk.preview_stake_hkd)}*`}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            </section>
+
+            <section className="panel">
+              <div className="panel-header">
+                <h2 className="panel-title">
+                  <AlertTriangle size={13} className={st.fade_favorite ? 'text-coral' : 'text-sky'} />
+                  <span>{t(lang, '傳統大熱膽 vs TurfEdge 組合', 'Fav Banker vs TurfEdge')}</span>
+                </h2>
+              </div>
+              <div className="panel-body">
+                <div className="comparison-metrics">
+                  <div className="metric-box">
+                    <div className="metric-label">{t(lang, '大熱連贏 EV', 'Fav QIN EV')}</div>
+                    <div className={`metric-value ${st.comparison.traditional_banker_avg_qin_ev >= 1 ? 'text-emerald' : 'text-coral'}`}>
+                      {fmtEv(st.comparison.traditional_banker_avg_qin_ev)}
+                    </div>
+                    <div className="metric-sub">
+                      #{st.public_favorite.horse_no} {t(lang, st.public_favorite.horse_name_zh, st.public_favorite.horse_name)}
+                    </div>
+                  </div>
+                  <div className="metric-box">
+                    <div className="metric-label">{t(lang, 'TurfEdge EV', 'TurfEdge EV')}</div>
+                    <div className={`metric-value ${st.comparison.turfedge_portfolio_avg_ev >= 1 ? 'text-emerald' : 'text-muted'}`}>
+                      {st.comparison.turfedge_portfolio_avg_ev > 0 ? fmtEv(st.comparison.turfedge_portfolio_avg_ev) : 'PASS'}
+                    </div>
+                    <div className="metric-sub">
+                      {st.value_anchor ? `${t(lang, '膽', 'B')} #${st.value_anchor.horse_no}` : t(lang, '觀望', 'PASS')}
+                    </div>
+                  </div>
+                  <div className="metric-box">
+                    <div className="metric-label">{t(lang, 'EV 提升', 'Uplift')}</div>
+                    <div className={`metric-value ${st.comparison.ev_uplift > 0 ? 'text-emerald' : 'text-muted'}`}>
+                      {st.comparison.ev_uplift > 0 ? `+${(st.comparison.ev_uplift * 100).toFixed(0)}%` : '—'}
+                    </div>
+                    <div className="metric-sub">{t(lang, '相對 1B4L', 'vs 1B4L')}</div>
+                  </div>
+                </div>
+                <div
+                  style={{
+                    fontSize: 11.5,
+                    padding: '7px 9px',
+                    borderRadius: 4,
+                    background: st.fade_favorite ? 'var(--accent-coral-bg)' : 'var(--bg-canvas)',
+                    border: `1px solid ${st.fade_favorite ? 'var(--accent-coral-border)' : 'var(--border-subtle)'}`,
+                    color: 'var(--text-secondary)',
+                  }}
+                >
+                  {st.fade_favorite
+                    ? t(lang, st.fade_reasons_zh.join(' · '), st.fade_reasons_en.join(' · '))
+                    : t(
+                        lang,
+                        `公眾大熱 #${st.public_favorite.horse_no} 定價未明顯過熱（EV ${fmtEv(st.public_favorite.expected_value)}）。`,
+                        `Public fav #${st.public_favorite.horse_no} reasonably priced (EV ${fmtEv(st.public_favorite.expected_value)}).`,
+                      )}
+                </div>
+              </div>
+            </section>
+          </div>
+        </div>
+      )}
+
+      {/* 4. Asymmetric 2:1 Workspace: Full-Field Table + Selected Runner Inspector */}
       <div className="overview-grid">
         <section className="panel">
           <div className="panel-header">
             <h2 className="panel-title">
-              <span>{t(lang, '全場馬匹量化評分與 EV 表', 'Full-Field Ratings & EV Table')}</span>
-              <span className="tag tag-muted">{race.runners.length} {t(lang, '匹', 'runners')}</span>
-              {race.pool_investments && (race.pool_investments.WIN || race.pool_investments.QIN) ? (
-                <span className="tag tag-emerald">
-                  {t(lang, '彩池', 'Pool')} {fmtHkd((race.pool_investments.WIN || 0) + (race.pool_investments.PLA || 0) + (race.pool_investments.QIN || 0) + (race.pool_investments.FCT || 0))}
-                </span>
-              ) : null}
+              <span>{t(lang, '全場馬匹評分與勝率', 'Full-Field Ratings & Win Chances')}</span>
+              <span className="mono text-muted" style={{ fontWeight: 500, fontSize: 11 }}>
+                {race.runners.length} {t(lang, '匹', 'starters')}
+              </span>
             </h2>
-            <span style={{ fontSize: 11, color: 'var(--text-muted)' }}>
-              {t(lang, '點擊馬匹查看 7 因子拆解與賠率曲線', 'Click a runner for 7-factor breakdown & odds chart')}
-            </span>
+
+            <div className="density-toggle" role="group" aria-label="Table Density">
+              <button
+                id="density-compact-btn"
+                type="button"
+                className={`seg-btn ${tableDensity === 'compact' ? 'active' : ''}`}
+                onClick={() => setTableDensity('compact')}
+              >
+                {t(lang, '簡潔', 'Compact')}
+              </button>
+              <button
+                id="density-full-btn"
+                type="button"
+                className={`seg-btn ${tableDensity === 'full' ? 'active' : ''}`}
+                onClick={() => setTableDensity('full')}
+              >
+                {t(lang, '完整', 'Full')}
+              </button>
+            </div>
           </div>
 
           <div className="table-scroll">
-            <table className="data-table">
+            <table className={`data-table ${tableDensity}`}>
               <thead>
                 <tr>
-                  <th className="sticky-col sortable" onClick={() => handleSort('horse_no')}>
-                    {t(lang, '馬號 / 馬名 / 騎練', 'Horse / Connections')} <ArrowUpDown size={10} />
+                  <th className="num-col sortable" onClick={() => handleSort('horse_no')} style={{ width: 34 }}>
+                    #
+                  </th>
+                  <th className="sortable" onClick={() => handleSort('horse_no')}>
+                    {t(lang, '馬匹 / 騎練', 'Horse / Connections')} <ArrowUpDown size={9} />
                   </th>
                   <th className="num-col sortable" onClick={() => handleSort('draw')}>
                     {t(lang, '檔', 'Dr')}
                   </th>
-                  <th>{t(lang, '跑法', 'Style')}</th>
+                  {tableDensity === 'full' && <th>{t(lang, '跑法', 'Style')}</th>}
                   <th className="num-col sortable" onClick={() => handleSort('ih_index_v1')}>
-                    {t(lang, '評分', 'Idx')}
+                    {t(lang, '評分', 'Rating')}
                   </th>
-                  <th className="num-col sortable" onClick={() => handleSort('p_model')}>
-                    {t(lang, '模型%', 'Mod%')}
-                  </th>
-                  <th className="num-col sortable" onClick={() => handleSort('p_public')}>
-                    {t(lang, '彩池%', 'Mkt%')}
-                  </th>
+                  {tableDensity === 'full' && (
+                    <>
+                      <th className="num-col sortable" onClick={() => handleSort('p_model')}>
+                        {t(lang, '模型%', 'Mod%')}
+                      </th>
+                      <th className="num-col sortable" onClick={() => handleSort('p_public')}>
+                        {t(lang, '彩池%', 'Mkt%')}
+                      </th>
+                      <th className="num-col sortable" onClick={() => handleSort('p_place')}>
+                        {t(lang, '位置%', 'Plc%')}
+                      </th>
+                    </>
+                  )}
                   <th className="num-col sortable" onClick={() => handleSort('p_final')}>
-                    {t(lang, '融合%', 'Final%')}
-                  </th>
-                  <th className="num-col sortable" onClick={() => handleSort('p_place')}>
-                    {t(lang, '位置%', 'PLC%')}
+                    {t(lang, '勝率', 'Win%')}
                   </th>
                   <th className="num-col sortable" onClick={() => handleSort('tote_odds')}>
-                    WIN
-                  </th>
-                  <th className="num-col">
-                    {race.runners.some((x) => x.aus_odds !== null) ? 'BF/AU' : 'PLA'}
+                    {hasAus ? 'HK / AU' : t(lang, '獨贏 / 位置', 'WIN / PLA')}
                   </th>
                   <th className="num-col sortable" onClick={() => handleSort('expected_value')}>
-                    EV
+                    {t(lang, 'EV / 訊號', 'EV / Signals')}
                   </th>
                 </tr>
               </thead>
               <tbody>
                 {sortedRunners.map((r) => {
                   const isSel = activeRunner?.horse_no === r.horse_no;
+                  const isBanker = lockedBankerNo === r.horse_no;
+                  const legIdx = lockedLegList.indexOf(r.horse_no);
+                  const finPos = finishPosByNo.get(r.horse_no);
+                  const finLabel = rankBadgeZh(finPos);
                   const evColor =
                     r.expected_value >= race.strategy.effective_min_ev
                       ? 'text-emerald'
                       : r.expected_value < 0.85
                       ? 'text-coral'
-                      : 'text-secondary';
+                      : 'text-primary';
+
+                  // At most 1 quiet inline role badge
+                  let roleBadge: React.ReactNode = null;
+                  if (isBanker) {
+                    roleBadge = <span className="tag tag-amber">{t(lang, '膽', 'BANKER')}</span>;
+                  } else if (legIdx >= 0) {
+                    roleBadge = <span className="tag tag-muted">L{legIdx + 1}</span>;
+                  } else if (r.role === 'FADED_FAV') {
+                    roleBadge = <span className="tag tag-coral">{t(lang, '飛大熱', 'FADED')}</span>;
+                  }
+
+                  // At most 2 concise signal pills
+                  const signalPills: React.ReactNode[] = [];
+                  if (r.steam_tag === 'STEAM') {
+                    signalPills.push(
+                      <span key="steam" className="tag tag-amber">
+                        {t(lang, '落飛', 'Steam')}
+                      </span>,
+                    );
+                  }
+                  if (r.late_drifter_haircut) {
+                    signalPills.push(
+                      <span key="drift" className="tag tag-coral">
+                        {t(lang, '回飛', 'Drift')}
+                      </span>,
+                    );
+                  }
+                  if (
+                    signalPills.length < 2 &&
+                    r.advanced_profile?.avg_final_400m_vs_field !== null &&
+                    r.advanced_profile?.avg_final_400m_vs_field !== undefined &&
+                    r.advanced_profile.avg_final_400m_vs_field >= 0.15
+                  ) {
+                    signalPills.push(
+                      <span key="sec" className="tag tag-emerald">
+                        {t(lang, '分段強', 'Fast Fin')}
+                      </span>,
+                    );
+                  }
+                  if (signalPills.length < 2 && r.rating_delta !== undefined && r.rating_delta <= -2) {
+                    signalPills.push(
+                      <span key="rtg" className="tag tag-sky">
+                        {t(lang, `減${Math.abs(r.rating_delta)}分`, `Rtg ${r.rating_delta}`)}
+                      </span>,
+                    );
+                  }
+                  if (signalPills.length < 2 && finLabel) {
+                    signalPills.push(
+                      <span key="fin" className={`tag ${finPos === 1 ? 'tag-amber' : 'tag-emerald'}`}>
+                        {finLabel}
+                      </span>,
+                    );
+                  }
+
                   return (
                     <tr
                       key={r.horse_no}
                       className={isSel ? 'selected' : ''}
                       onClick={() => setSelectedHorseNo(r.horse_no)}
                     >
-                      <td className="sticky-col">
-                        <div className="horse-cell">
-                          <span className="horse-num">{r.horse_no}</span>
-                          <div className="horse-name-block">
-                            <span className="horse-name-primary">
-                              {t(lang, r.horse_name_zh, r.horse_name)}
-                            </span>
-                            <span className="horse-name-sub">
-                              {t(lang, `${r.jockey_zh} · ${r.trainer_zh} (${r.wt}磅)`, `${r.jockey} · ${r.trainer} (${r.wt}lb)`)}
-                            </span>
-                            <div className="horse-tags">
-                              {r.role === 'VALUE_ANCHOR' && (
-                                <span className="tag tag-emerald">{t(lang, '值博膽', 'ANCHOR')}</span>
-                              )}
-                              {r.role?.startsWith('EV_LEG') && (
-                                <span className="tag tag-sky">{t(lang, '值博腳', 'LEG')}</span>
-                              )}
-                              {r.role === 'FADED_FAV' && (
-                                <span className="tag tag-coral">{t(lang, '飛大熱', 'FADED')}</span>
-                              )}
-                              {r.steam_tag === 'STEAM' && (
-                                <span className="tag tag-amber">
-                                  <Zap size={9} /> STEAM
-                                </span>
-                              )}
-                              {r.late_drifter_haircut && (
-                                <span className="tag tag-muted">{t(lang, '回飛', 'DRIFT')}</span>
-                              )}
-                              {r.custom_override && (
-                                <span className="tag tag-sky">CSV</span>
-                              )}
-                            </div>
+                      <td className="num-col" style={{ fontWeight: 700, color: isBanker ? 'var(--accent-amber)' : 'var(--text-secondary)' }}>
+                        {r.horse_no}
+                      </td>
+                      <td>
+                        <div className="cell-two-line">
+                          <div className="cell-line-1">
+                            <span>{t(lang, r.horse_name_zh, r.horse_name)}</span>
+                            {roleBadge}
+                          </div>
+                          <div className="cell-line-2">
+                            {t(
+                              lang,
+                              `${r.jockey_zh} (${r.wt}磅) · ${r.trainer_zh}`,
+                              `${r.jockey} (${r.wt}lb) · ${r.trainer}`,
+                            )}
                           </div>
                         </div>
                       </td>
-                      <td className="num-col">{r.draw}</td>
-                      <td>
-                        <span className="tag tag-muted">
-                          {STYLE_LABELS[r.running_style]?.[lang] ?? r.running_style}
+                      <td className="num-col text-secondary">{r.draw}</td>
+                      {tableDensity === 'full' && (
+                        <td>
+                          <span className="tag tag-muted">
+                            {STYLE_LABELS[r.running_style]?.[lang] ?? r.running_style}
+                          </span>
+                        </td>
+                      )}
+                      <td className="num-col text-sky" style={{ fontWeight: 600 }}>
+                        {r.ih_index_v1.toFixed(1)}
+                      </td>
+                      {tableDensity === 'full' && (
+                        <>
+                          <td className="num-col text-secondary">{fmtPct(r.p_model, 1)}</td>
+                          <td className="num-col text-muted">{fmtPct(r.p_public, 1)}</td>
+                          <td className="num-col text-secondary">{fmtPct(r.p_place, 1)}</td>
+                        </>
+                      )}
+                      <td className="num-col" style={{ fontWeight: 700 }}>
+                        {fmtPct(r.p_final, 1)}
+                      </td>
+                      <td className="num-col">
+                        <span style={{ fontWeight: 600 }}>{fmtOdds(r.tote_odds)}</span>
+                        <span className="text-muted">
+                          {' / '}
+                          {hasAus ? fmtOdds(r.aus_odds) : fmtOdds(r.place_odds)}
                         </span>
                       </td>
-                      <td className="num-col">{r.ih_index_v1.toFixed(1)}</td>
-                      <td className="num-col text-sky">{fmtPct(r.p_model)}</td>
-                      <td className="num-col text-secondary">{fmtPct(r.p_public)}</td>
-                      <td className="num-col" style={{ fontWeight: 700 }}>{fmtPct(r.p_final)}</td>
-                      <td className="num-col text-secondary">{fmtPct(r.p_place)}</td>
-                      <td className="num-col" style={{ fontWeight: 700 }}>{fmtOdds(r.tote_odds)}</td>
-                      <td className="num-col text-amber">
-                        {race.runners.some((x) => x.aus_odds !== null) ? fmtOdds(r.aus_odds) : fmtOdds(r.place_odds)}
-                      </td>
-                      <td className={`num-col ${evColor}`} style={{ fontWeight: 700 }}>
-                        {fmtEv(r.expected_value)}
+                      <td className="num-col">
+                        <div className={evColor} style={{ fontWeight: 700 }}>
+                          {fmtEv(r.expected_value)}x
+                        </div>
+                        {signalPills.length > 0 && <div className="cell-signals">{signalPills}</div>}
                       </td>
                     </tr>
                   );
@@ -758,189 +989,198 @@ export const RaceOverview: React.FC<RaceOverviewProps> = ({
           </div>
         </section>
 
-        {/* Right-hand Runner Inspector */}
+        {/* Right-Hand Selected Runner Inspector */}
         {activeRunner && (
           <aside className="panel">
             <div className="panel-header">
-              <div>
-                <h2 className="panel-title">
-                  <span className="horse-num" style={{ width: 22, height: 22 }}>{activeRunner.horse_no}</span>
-                  <span>{t(lang, activeRunner.horse_name_zh, activeRunner.horse_name)}</span>
-                </h2>
-                <div style={{ fontSize: 11, color: 'var(--text-secondary)', marginTop: 2 }}>
-                  {t(
-                    lang,
-                    `${activeRunner.jockey_zh} · ${activeRunner.trainer_zh} · 檔 ${activeRunner.draw} · 評分 ${activeRunner.official_rating}`,
-                    `${activeRunner.jockey} · ${activeRunner.trainer} · Draw ${activeRunner.draw} · Rtg ${activeRunner.official_rating}`,
-                  )}
+              <div style={{ display: 'flex', alignItems: 'center', gap: 9, minWidth: 0 }}>
+                <span
+                  className="pick-num-box"
+                  style={
+                    lockedBankerNo === activeRunner.horse_no
+                      ? {
+                          borderColor: 'var(--accent-amber-border)',
+                          background: 'var(--accent-amber-bg)',
+                          color: 'var(--accent-amber)',
+                        }
+                      : undefined
+                  }
+                >
+                  #{activeRunner.horse_no}
+                </span>
+                <div style={{ minWidth: 0 }}>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                    <strong style={{ fontSize: 13.5, color: 'var(--text-primary)' }}>
+                      {t(lang, activeRunner.horse_name_zh, activeRunner.horse_name)}
+                    </strong>
+                    <span className="mono text-muted" style={{ fontSize: 10.5 }}>
+                      {activeRunner.brand_code}
+                    </span>
+                  </div>
+                  <div style={{ fontSize: 11, color: 'var(--text-muted)', marginTop: 1 }}>
+                    {t(
+                      lang,
+                      `${activeRunner.jockey_zh} · ${activeRunner.trainer_zh} · ${activeRunner.draw}檔 · 評分 ${activeRunner.official_rating}`,
+                      `${activeRunner.jockey} · ${activeRunner.trainer} · D${activeRunner.draw} · OR ${activeRunner.official_rating}`,
+                    )}
+                  </div>
                 </div>
               </div>
-              <div style={{ textAlign: 'right' }}>
-                <div className="mono" style={{ fontSize: 20, fontWeight: 700, color: 'var(--accent-sky)' }}>
-                  {activeRunner.ih_index_v1.toFixed(2)}
+              <div style={{ textAlign: 'right', flexShrink: 0 }}>
+                <div className="mono text-sky" style={{ fontSize: 18, fontWeight: 700, lineHeight: 1.1 }}>
+                  {activeRunner.ih_index_v1.toFixed(1)}
                 </div>
-                <div style={{ fontSize: 10.5, color: 'var(--text-muted)' }}>
-                  {t(lang, '基準 = 100.0', 'Par = 100.0')}
+                <div style={{ fontSize: 10, color: 'var(--text-muted)', marginTop: 2 }}>
+                  {t(lang, '評分 (100 基準)', 'Rating (100 par)')}
                 </div>
               </div>
             </div>
 
-            <div className="panel-body" style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
-              {/* 7-Factor Breakdown */}
+            <div className="panel-body" style={{ display: 'flex', flexDirection: 'column', gap: 13 }}>
+              {/* Material Factors Only (zero-noise progressive clarity) */}
               <div>
-                <div style={{ fontSize: 11.5, fontWeight: 700, marginBottom: 8 }}>
-                  {t(lang, 'Stage 1 七因子加減分明細（絕對相加）', 'Stage 1 Additive 7-Factor Breakdown')}
-                </div>
-                <div className="factor-list">
-                  {Object.entries(activeRunner.stage1_components).map(([key, val]) => {
-                    const widthPct = Math.min(48, (Math.abs(val) / 8.0) * 48);
-                    return (
-                      <div key={key} className="factor-row">
-                        <div className="factor-head">
-                          <span className="text-secondary">
-                            {FACTOR_LABELS[key]?.[lang] ?? key}
-                          </span>
-                          <span className={`mono ${val > 0 ? 'text-emerald' : val < 0 ? 'text-coral' : 'text-muted'}`}>
-                            {val >= 0 ? `+${val.toFixed(2)}` : val.toFixed(2)}
-                          </span>
-                        </div>
-                        <div className="factor-track">
-                          <div className="factor-center" />
-                          {val >= 0 ? (
-                            <div className="factor-fill-pos" style={{ width: `${widthPct}%` }} />
-                          ) : (
-                            <div className="factor-fill-neg" style={{ width: `${widthPct}%` }} />
-                          )}
-                        </div>
-                      </div>
-                    );
-                  })}
-                </div>
-                <div style={{ fontSize: 11, color: 'var(--text-muted)', marginTop: 8 }}>
-                  {t(lang, '殘差細項', 'Residuals')}:{' '}
-                  <span className="mono">
-                    Dist {activeRunner.orthogonal_residuals.resid_dist >= 0 ? '+' : ''}
-                    {activeRunner.orthogonal_residuals.resid_dist.toFixed(2)} · Surf{' '}
-                    {activeRunner.orthogonal_residuals.resid_surface >= 0 ? '+' : ''}
-                    {activeRunner.orthogonal_residuals.resid_surface.toFixed(2)} · Going{' '}
-                    {activeRunner.orthogonal_residuals.resid_going >= 0 ? '+' : ''}
-                    {activeRunner.orthogonal_residuals.resid_going.toFixed(2)}
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 }}>
+                  <span style={{ fontSize: 11.5, fontWeight: 700 }}>
+                    {t(lang, '評分加減分拆解 (100 = 班次基準)', 'Rating Breakdown (100 = Class Par)')}
                   </span>
                 </div>
-                {activeRunner.v1_trigger_flags.length > 0 && (
-                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4, marginTop: 6 }}>
-                    {activeRunner.v1_trigger_flags.map((fl) => (
-                      <span key={fl} className={`tag ${fl.includes('-') ? 'tag-coral' : 'tag-emerald'}`}>
-                        {fl}
-                      </span>
-                    ))}
+
+                {materialFactors.length === 0 ? (
+                  <div style={{ fontSize: 11.5, color: 'var(--text-muted)' }}>
+                    {t(lang, '各項因子均接近班次基準 (0.00)', 'All factors sit near class par (0.00).')}
+                  </div>
+                ) : (
+                  <div className="factor-list">
+                    {materialFactors.map(([key, val]) => {
+                      const widthPct = Math.min(48, (Math.abs(val) / 8.0) * 48);
+                      return (
+                        <div key={key} className="factor-row">
+                          <div className="factor-head">
+                            <span className="text-secondary">
+                              {FACTOR_LABELS[key]?.[lang] ?? key}
+                            </span>
+                            <span className={`mono ${val > 0 ? 'text-emerald' : 'text-coral'}`}>
+                              {val >= 0 ? `+${val.toFixed(2)}` : val.toFixed(2)}
+                            </span>
+                          </div>
+                          <div className="factor-track">
+                            <div className="factor-center" />
+                            {val >= 0 ? (
+                              <div className="factor-fill-pos" style={{ width: `${widthPct}%` }} />
+                            ) : (
+                              <div className="factor-fill-neg" style={{ width: `${widthPct}%` }} />
+                            )}
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+
+                {negligibleFactors.length > 0 && (
+                  <div className="inspector-muted-line">
+                    {t(lang, '無顯著調整 (0.00)：', 'No material adj (0.00): ')}
+                    {negligibleFactors.map(([k]) => FACTOR_LABELS[k]?.[lang] ?? k).join(' / ')}
                   </div>
                 )}
               </div>
 
               {/* Odds Trajectory SVG */}
-              <div style={{ borderTop: '1px solid var(--border-subtle)', paddingTop: 12 }}>
+              <div style={{ borderTop: '1px solid var(--border-subtle)', paddingTop: 11 }}>
                 <OddsChart runner={activeRunner} lang={lang} />
-                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 8, marginTop: 8 }}>
-                  <div className="metric-box" style={{ padding: 7 }}>
-                    <div className="metric-label">{t(lang, '公平賠率', 'Fair Odds')}</div>
-                    <div className="mono" style={{ fontWeight: 700 }}>{fmtOdds(activeRunner.fair_win_odds)}</div>
+                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 6, marginTop: 8 }}>
+                  <div className="metric-box" style={{ padding: '6px 8px' }}>
+                    <div className="metric-label" style={{ fontSize: 10 }}>{t(lang, '合理賠率', 'Fair Odds')}</div>
+                    <div className="mono" style={{ fontWeight: 700, fontSize: 12.5 }}>
+                      {fmtOdds(activeRunner.fair_win_odds)}
+                    </div>
                   </div>
-                  <div className="metric-box" style={{ padding: 7 }}>
-                    <div className="metric-label">{t(lang, '值博觸發', 'Trigger')}</div>
-                    <div className="mono text-emerald" style={{ fontWeight: 700 }}>{fmtOdds(activeRunner.win_trigger_odds)}</div>
+                  <div className="metric-box" style={{ padding: '6px 8px' }}>
+                    <div className="metric-label" style={{ fontSize: 10 }}>{t(lang, '值博門檻', 'Trigger')}</div>
+                    <div className="mono text-emerald" style={{ fontWeight: 700, fontSize: 12.5 }}>
+                      {fmtOdds(activeRunner.win_trigger_odds)}
+                    </div>
                   </div>
-                  <div className="metric-box" style={{ padding: 7 }}>
-                    <div className="metric-label">{t(lang, '海外比', 'Overlay')}</div>
-                    <div className="mono text-amber" style={{ fontWeight: 700 }}>
-                      {activeRunner.hkausdiff_signal ? activeRunner.hkausdiff_signal.overlay_ratio.toFixed(2) : '—'}
+                  <div className="metric-box" style={{ padding: '6px 8px' }}>
+                    <div className="metric-label" style={{ fontSize: 10 }}>{t(lang, '末段 400m', 'Avg F400m')}</div>
+                    <div className="mono text-sky" style={{ fontWeight: 700, fontSize: 12.5 }}>
+                      {activeRunner.advanced_profile?.avg_final_400m_s != null
+                        ? `${activeRunner.advanced_profile.avg_final_400m_s.toFixed(2)}s`
+                        : '—'}
                     </div>
                   </div>
                 </div>
               </div>
 
-              {/* Official HKJC / Trackwork / Form */}
-              <div style={{ borderTop: '1px solid var(--border-subtle)', paddingTop: 12, fontSize: 12 }}>
-                <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 6 }}>
-                  <span style={{ fontWeight: 700 }}>{t(lang, '官方排位與馬報資訊', 'Official HKJC Card & Notes')}</span>
-                  <span className="mono text-sky">
-                    {activeRunner.brand_code} · {t(lang, '近績', 'Form')} {activeRunner.last_6_runs}
-                  </span>
+              {/* Concise HKJC Form & Sectional Notes */}
+              <div style={{ borderTop: '1px solid var(--border-subtle)', paddingTop: 11, fontSize: 11.5 }}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 5 }}>
+                  <span style={{ fontWeight: 700 }}>{t(lang, '近績與實測分段', 'Form & Sectionals')}</span>
+                  <span className="mono text-muted">{t(lang, '近績', 'Form')} {activeRunner.last_6_runs}</span>
                 </div>
-                <p style={{ margin: '0 0 8px', color: 'var(--text-secondary)', fontSize: 11.5 }}>
-                  {t(lang, activeRunner.hkdn_notes_zh, activeRunner.hkdn_notes_en)}
-                </p>
-                <div style={{ fontWeight: 700, marginBottom: 3 }}>{t(lang, '走位與備註', 'Projection & Status')}</div>
-                <p style={{ margin: '0 0 6px', color: 'var(--text-secondary)', fontSize: 11.5 }}>
-                  {t(lang, activeRunner.spatial_incident_note_zh, activeRunner.spatial_incident_note)}
-                  {' — '}
-                  {t(lang, activeRunner.stewards_extract_zh, activeRunner.stewards_extract_en)}
-                </p>
+
                 {activeRunner.advanced_profile && activeRunner.advanced_profile.runs_parsed > 0 && (
-                  <div className="bt-box">
+                  <div className="bt-box" style={{ marginTop: 0, marginBottom: 8 }}>
                     <div className="bt-box-row">
-                      <span className="sim-src-pill">{t(lang, 'HKJC 實測', 'HKJC Live')}</span>
+                      <span className="sim-src-pill">{t(lang, 'HKJC 實測', 'Live')}</span>
                       <span className="mono" style={{ fontSize: 11 }}>
-                        {t(lang, '沿途走位', 'Run Pos')}: <strong>{activeRunner.advanced_profile.recent_running_positions || '—'}</strong>
+                        {t(lang, '走位', 'Pos')}:{' '}
+                        <strong>{activeRunner.advanced_profile.recent_running_positions || '—'}</strong>
                       </span>
-                    </div>
-                    {activeRunner.advanced_profile.avg_final_400m_s != null && (
-                      <div className="mono" style={{ fontSize: 11, marginTop: 4 }}>
-                        {t(lang, '均末段 400m', 'Avg F400m')}:{' '}
-                        <strong>{activeRunner.advanced_profile.avg_final_400m_s.toFixed(2)}s</strong>
-                        {activeRunner.advanced_profile.avg_final_400m_vs_field != null && (
-                          <span
-                            className={activeRunner.advanced_profile.avg_final_400m_vs_field >= 0 ? 'text-emerald' : 'text-coral'}
-                            style={{ marginLeft: 6 }}
-                          >
-                            ({t(lang, 'vs同場', 'vs field')}{' '}
-                            {activeRunner.advanced_profile.avg_final_400m_vs_field >= 0 ? '+' : ''}
-                            {activeRunner.advanced_profile.avg_final_400m_vs_field.toFixed(2)}s)
-                          </span>
-                        )}
-                      </div>
-                    )}
-                    {activeRunner.advanced_profile.bt_comment_zh && (
-                      <div style={{ fontSize: 11, marginTop: 4, color: 'var(--text-primary)' }}>
-                        <span className="tag tag-amber" style={{ marginRight: 5 }}>
-                          {t(lang, '試閘評述', 'Trial')}
+                      {activeRunner.advanced_profile.avg_final_400m_vs_field != null && (
+                        <span
+                          className={`mono ${
+                            activeRunner.advanced_profile.avg_final_400m_vs_field >= 0
+                              ? 'text-emerald'
+                              : 'text-coral'
+                          }`}
+                          style={{ fontSize: 11, marginLeft: 'auto' }}
+                        >
+                          {t(lang, '末400', 'F400')}{' '}
+                          {activeRunner.advanced_profile.avg_final_400m_vs_field >= 0 ? '+' : ''}
+                          {activeRunner.advanced_profile.avg_final_400m_vs_field.toFixed(2)}s
                         </span>
-                        {activeRunner.advanced_profile.bt_date ? `[${activeRunner.advanced_profile.bt_date}] ` : ''}
-                        {activeRunner.advanced_profile.bt_pos ? `${activeRunner.advanced_profile.bt_pos} · ` : ''}
+                      )}
+                    </div>
+                    {activeRunner.advanced_profile.bt_comment_zh && (
+                      <div style={{ fontSize: 11, marginTop: 5, color: 'var(--text-secondary)' }}>
+                        <span className="tag tag-amber" style={{ marginRight: 5 }}>
+                          {t(lang, '試閘', 'Trial')}
+                        </span>
                         {activeRunner.advanced_profile.bt_comment_zh}
                       </div>
                     )}
                   </div>
                 )}
-                <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginTop: 6 }}>
+
+                <p style={{ margin: '0 0 6px', color: 'var(--text-secondary)', fontSize: 11.5, lineHeight: 1.45 }}>
+                  {t(lang, activeRunner.spatial_incident_note_zh, activeRunner.spatial_incident_note)}
+                </p>
+
+                <div style={{ display: 'flex', flexWrap: 'wrap', gap: 5, marginTop: 6 }}>
                   {activeRunner.gear && activeRunner.gear !== '—' && (
-                    <span className="tag tag-sky">
-                      {t(lang, `配備 ${activeRunner.gear}`, `Gear ${activeRunner.gear}`)}
-                    </span>
+                    <span className="tag tag-sky">{t(lang, `配備 ${activeRunner.gear}`, `Gear ${activeRunner.gear}`)}</span>
                   )}
                   {activeRunner.horse_weight ? (
                     <span className="tag tag-muted">
-                      {t(lang, `排位重 ${activeRunner.horse_weight}磅`, `Wt ${activeRunner.horse_weight}lb`)}
+                      {t(lang, `${activeRunner.horse_weight}磅`, `${activeRunner.horse_weight}lb`)}
                     </span>
                   ) : null}
-                  {activeRunner.last_200m_split > 0 && (
+                  {activeRunner.body_weight_delta !== 0 && (
                     <span className="tag tag-muted">
-                      {t(lang, `末段 200m: ${activeRunner.last_200m_split.toFixed(2)}s`, `L200m: ${activeRunner.last_200m_split.toFixed(2)}s`)}
+                      {t(lang, `重${activeRunner.body_weight_delta > 0 ? '+' : ''}${activeRunner.body_weight_delta}`, `Δ${activeRunner.body_weight_delta > 0 ? '+' : ''}${activeRunner.body_weight_delta}`)}
                     </span>
                   )}
-                  <span className="tag tag-muted">
-                    {t(lang, `體重增減 ${activeRunner.body_weight_delta >= 0 ? '+' : ''}${activeRunner.body_weight_delta}`, `Wt Δ ${activeRunner.body_weight_delta >= 0 ? '+' : ''}${activeRunner.body_weight_delta}`)}
-                  </span>
                   {typeof activeRunner.rating_delta === 'number' && activeRunner.rating_delta !== 0 && (
                     <span className={`tag ${activeRunner.rating_delta > 0 ? 'tag-amber' : 'tag-emerald'}`}>
-                      {t(lang, `評分 ${activeRunner.rating_delta > 0 ? '+' : ''}${activeRunner.rating_delta}`, `Rtg ${activeRunner.rating_delta > 0 ? '+' : ''}${activeRunner.rating_delta}`)}
+                      {t(lang, `分${activeRunner.rating_delta > 0 ? '+' : ''}${activeRunner.rating_delta}`, `Rtg ${activeRunner.rating_delta > 0 ? '+' : ''}${activeRunner.rating_delta}`)}
                     </span>
                   )}
                   {activeRunner.vet_summary.epistaxis_prior && (
                     <span className="tag tag-coral">{t(lang, '流鼻血紀錄', 'Epistaxis')}</span>
                   )}
                   {activeRunner.vet_summary.ihr_within_180d && (
-                    <span className="tag tag-amber">{t(lang, '180日心律不齊', 'IHR 180d')}</span>
+                    <span className="tag tag-amber">{t(lang, '心律不齊', 'IHR 180d')}</span>
                   )}
                 </div>
               </div>

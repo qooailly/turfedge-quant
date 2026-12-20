@@ -56,7 +56,9 @@ export const App: React.FC = () => {
   });
   const [theme, setTheme] = useState<Theme>(() => {
     const saved = localStorage.getItem('turfedge_theme');
-    return saved === 'light' ? 'light' : 'dark';
+    if (saved === 'carbon') return 'carbon';
+    if (saved === 'ivory' || saved === 'light') return 'ivory';
+    return 'midnight';
   });
   const [params, setParams] = useState<MeetingQueryParams>(DEFAULT_PARAMS);
   const [meeting, setMeeting] = useState<MeetingResponse | null>(null);
@@ -77,6 +79,7 @@ export const App: React.FC = () => {
   const [toast, setToast] = useState<{ msg: string; tone: 'ok' | 'warn' | 'err' } | null>(null);
 
   const toastTimerRef = useRef<number | null>(null);
+  const hasAutoSelectedRaceRef = useRef(false);
   const paramsRef = useRef<MeetingQueryParams>(params);
   paramsRef.current = params;
 
@@ -107,6 +110,11 @@ export const App: React.FC = () => {
       setLastEtag(res.etag);
       setLastCacheHeader(res.cacheHeader);
       setError(null);
+      if (!hasAutoSelectedRaceRef.current && res.data.races.length > 0) {
+        hasAutoSelectedRaceRef.current = true;
+        const firstUpcoming = res.data.races.find((r) => r.race_status !== 'FINISHED');
+        setSelectedRaceNo(firstUpcoming ? firstUpcoming.race_no : res.data.races[0].race_no);
+      }
     } catch (e) {
       setError(String(e));
     }
@@ -321,6 +329,23 @@ export const App: React.FC = () => {
   };
 
   const activeRace = meeting?.races.find((r) => r.race_no === selectedRaceNo) ?? meeting?.races[0];
+  const tel = meeting?.telemetry;
+  const empSurf = activeRace ? meeting?.empirical_bias?.[activeRace.surface] : null;
+  const hasCustomParams =
+    params.mode !== DEFAULT_PARAMS.mode ||
+    params.kelly !== DEFAULT_PARAMS.kelly ||
+    params.rebate !== DEFAULT_PARAMS.rebate ||
+    params.min_ev !== DEFAULT_PARAMS.min_ev;
+
+  const fmtMtp = (r: typeof activeRace) => {
+    if (!r) return '';
+    if (r.race_status === 'FINISHED') return t(lang, '已完場', 'Official');
+    if (r.race_status === 'LOCKED_PRE_RACE') return t(lang, '臨場已鎖定', 'Locked');
+    const m = r.minutes_to_post;
+    if (m === null || m === undefined) return '';
+    if (m > 0) return `T-${Math.round(m)}m`;
+    return t(lang, '開跑/待派彩', 'Post / Running');
+  };
 
   const lazyFallback = (
     <div className="panel loading-panel">
@@ -333,99 +358,98 @@ export const App: React.FC = () => {
     <div className="app-shell">
       <HeaderBar
         meeting={meeting}
-        params={params}
-        onParamsChange={handleParamsChange}
+        section={section}
+        onSelectSection={setSection}
         lang={lang}
-        onToggleLang={() => setLang((l) => (l === 'zh' ? 'en' : 'zh'))}
+        onSetLang={setLang}
         theme={theme}
-        onToggleTheme={() => setTheme((th) => (th === 'dark' ? 'light' : 'dark'))}
+        onSetTheme={setTheme}
         sseConnected={sseConnected}
         adminUnlocked={Boolean(adminToken.trim())}
-        onOpenAdmin={() => setAdminOpen(true)}
+        hasCustomParams={hasCustomParams}
+        onOpenSettings={() => setAdminOpen(true)}
         onQuickSync={handleSyncLive}
         syncing={syncing}
-      />
+      >
+        {meeting && (
+          <RaceTabs
+            races={meeting.races}
+            section={section}
+            selectedRaceNo={selectedRaceNo}
+            raceSubTab={raceSubTab}
+            lang={lang}
+            onSelectRace={(no) => {
+              setSelectedRaceNo(no);
+              setSection('race');
+            }}
+            onSelectSubTab={setRaceSubTab}
+          />
+        )}
 
-      {meeting && (
-        <RaceTabs
-          races={meeting.races}
-          section={section}
-          selectedRaceNo={selectedRaceNo}
-          lang={lang}
-          onSelectSection={setSection}
-          onSelectRace={(no) => {
-            setSelectedRaceNo(no);
-            setSection('race');
-          }}
-        />
-      )}
+        {meeting && section === 'race' && activeRace && (
+          <div className="telemetry-ribbon">
+            <div className="container">
+              <div className="telemetry-ribbon-inner">
+                <strong>
+                  R{activeRace.race_no} {t(lang, activeRace.race_name_zh, activeRace.race_name)}
+                </strong>
+                <span>·</span>
+                <span className="mono">
+                  {activeRace.post_time_hkt} HKT
+                  {fmtMtp(activeRace) ? ` (${fmtMtp(activeRace)})` : ''}
+                </span>
+                <span>·</span>
+                <span>
+                  {t(lang, activeRace.class_zh, activeRace.class)} ({activeRace.rating_band}) · {activeRace.distance}m{' '}
+                  {t(lang, activeRace.surface_zh, activeRace.surface)} {activeRace.rail_config}
+                </span>
+                {tel && (
+                  <>
+                    <span>·</span>
+                    <span>
+                      {t(lang, tel.going_zh, tel.going)} ·{' '}
+                      {tel.penetrometer !== null
+                        ? t(lang, `硬度 ${tel.penetrometer}`, `Pen ${tel.penetrometer}`)
+                        : t(lang, '硬度待公佈', 'Pen Pending')}{' '}
+                      · {t(lang, tel.weather_zh, tel.weather)}
+                    </span>
+                  </>
+                )}
+                {empSurf && (empSurf.today_n > 0 || empSurf.hist_n > 0) && (
+                  <>
+                    <span>·</span>
+                    <span className="text-emerald mono">
+                      {t(
+                        lang,
+                        `實測欄偏 ${empSurf.theta_rail >= 0 ? '+' : ''}${empSurf.theta_rail.toFixed(2)}`,
+                        `Bias ${empSurf.theta_rail >= 0 ? '+' : ''}${empSurf.theta_rail.toFixed(2)}`,
+                      )}
+                    </span>
+                  </>
+                )}
+              </div>
+            </div>
+          </div>
+        )}
+      </HeaderBar>
 
       <main className="main-content">
         <div className="container">
           {error && (
-            <div className="panel panel-body text-coral" style={{ marginTop: 16 }}>
+            <div className="panel panel-body text-coral" style={{ marginTop: 12 }}>
               {error}
             </div>
           )}
 
           {!meeting && !error && (
             <div className="loading-panel" style={{ marginTop: 40 }}>
-              <Loader2 size={24} className="spin text-sky" />
-              <span>{t(lang, '正在初始化 TurfEdge Quant 量化終端…', 'Initializing TurfEdge Quant terminal…')}</span>
+              <Loader2 size={22} className="spin text-sky" />
+              <span>{t(lang, '正在初始化 TurfEdge 量化終端…', 'Initializing TurfEdge terminal…')}</span>
             </div>
           )}
 
           {meeting && section === 'race' && activeRace && (
             <>
-              <div className="subnav-bar">
-                <div className="subnav-tabs">
-                  <button
-                    id="subtab-overview"
-                    type="button"
-                    className={`subtab ${raceSubTab === 'overview' ? 'active' : ''}`}
-                    onClick={() => setRaceSubTab('overview')}
-                  >
-                    {t(lang, '賽事與值博分析', 'Race Overview')}
-                  </button>
-                  <button
-                    id="subtab-speedmap"
-                    type="button"
-                    className={`subtab ${raceSubTab === 'speedmap' ? 'active' : ''}`}
-                    onClick={() => setRaceSubTab('speedmap')}
-                  >
-                    {t(lang, '步速圖與偏差調整', 'Speed Map & Bias')}
-                  </button>
-                  <button
-                    id="subtab-evmatrix"
-                    type="button"
-                    className={`subtab ${raceSubTab === 'evmatrix' ? 'active' : ''}`}
-                    onClick={() => setRaceSubTab('evmatrix')}
-                  >
-                    {t(lang, '投注部署 & EV 矩陣', 'Bet Builder & EV')}
-                  </button>
-                  <button
-                    id="subtab-simulator"
-                    type="button"
-                    className={`subtab ${raceSubTab === 'simulator' ? 'active' : ''}`}
-                    onClick={() => setRaceSubTab('simulator')}
-                  >
-                    {t(lang, '賽事模擬器', 'Race Simulator')}
-                  </button>
-                </div>
-
-                <div className="race-meta-line">
-                  <span className="race-meta-title">
-                    R{activeRace.race_no} {t(lang, activeRace.race_name_zh, activeRace.race_name)}
-                  </span>
-                  <span>·</span>
-                  <span>{activeRace.post_time_hkt} HKT</span>
-                  <span>·</span>
-                  <span>{t(lang, activeRace.class_zh, activeRace.class)} ({activeRace.rating_band})</span>
-                  <span>·</span>
-                  <span>{activeRace.distance}m {t(lang, activeRace.surface_zh, activeRace.surface)} {activeRace.rail_config}</span>
-                </div>
-              </div>
-
               {raceSubTab === 'overview' && (
                 <RaceOverview
                   key={activeRace.race_no}
@@ -477,43 +501,37 @@ export const App: React.FC = () => {
           )}
 
           {meeting && section === 'summary' && (
-            <div style={{ marginTop: 14 }}>
-              <Suspense fallback={lazyFallback}>
-                <ExecutiveSummary
-                  meeting={meeting}
-                  lastEtag={lastEtag}
-                  lastCacheHeader={lastCacheHeader}
-                  lang={lang}
-                  onSelectRace={(no) => {
-                    setSelectedRaceNo(no);
-                    setSection('race');
-                    setRaceSubTab('overview');
-                  }}
-                  onOpenBetBuilder={(no) => {
-                    setSelectedRaceNo(no);
-                    setSection('race');
-                    setRaceSubTab('evmatrix');
-                  }}
-                  onToast={showToast}
-                />
-              </Suspense>
-            </div>
+            <Suspense fallback={lazyFallback}>
+              <ExecutiveSummary
+                meeting={meeting}
+                lastEtag={lastEtag}
+                lastCacheHeader={lastCacheHeader}
+                lang={lang}
+                onSelectRace={(no) => {
+                  setSelectedRaceNo(no);
+                  setSection('race');
+                  setRaceSubTab('overview');
+                }}
+                onOpenBetBuilder={(no) => {
+                  setSelectedRaceNo(no);
+                  setSection('race');
+                  setRaceSubTab('evmatrix');
+                }}
+                onToast={showToast}
+              />
+            </Suspense>
           )}
 
           {section === 'backtest' && (
-            <div style={{ marginTop: 14 }}>
-              <Suspense fallback={lazyFallback}>
-                <BacktestCalibration lang={lang} />
-              </Suspense>
-            </div>
+            <Suspense fallback={lazyFallback}>
+              <BacktestCalibration lang={lang} />
+            </Suspense>
           )}
 
           {section === 'ledger' && (
-            <div style={{ marginTop: 14 }}>
-              <Suspense fallback={lazyFallback}>
-                <AuditLedger ledger={ledger} lang={lang} onSettle={handleSettle} />
-              </Suspense>
-            </div>
+            <Suspense fallback={lazyFallback}>
+              <AuditLedger ledger={ledger} lang={lang} onSettle={handleSettle} />
+            </Suspense>
           )}
         </div>
       </main>
@@ -521,6 +539,8 @@ export const App: React.FC = () => {
       {adminOpen && (
         <AdminDrawerModal
           lang={lang}
+          params={params}
+          onParamsChange={handleParamsChange}
           token={adminToken}
           onTokenChange={setAdminToken}
           onClose={() => setAdminOpen(false)}

@@ -1,5 +1,5 @@
 export type Lang = 'zh' | 'en';
-export type Theme = 'dark' | 'light';
+export type Theme = 'midnight' | 'carbon' | 'ivory';
 export type ExecMode = 'Mode A' | 'Mode B' | 'T-2m Lock';
 export type TopSection = 'summary' | 'race' | 'backtest' | 'ledger';
 export type RaceSubTab = 'overview' | 'speedmap' | 'evmatrix' | 'simulator';
