@@ -350,6 +350,8 @@ class TestQuantEngineAndAPI(unittest.TestCase):
             self.assertLess(bias["Turf"]["theta_rail"], 0.0)
 
     def test_dividend_parser_skips_double_rows_after_qtt(self) -> None:
+        from backend.hkjc_results import parse_local_results_html
+
         html = """
         <table>
           <tr><td>名次</td><td>馬號</td><td>馬名</td><td>騎師</td><td>練馬師</td><td>實際負磅</td><td>宣稱負磅</td><td>檔位</td><td>頭馬距離</td><td>沿途走位</td><td>完成時間</td><td>獨贏賠率</td></tr>
