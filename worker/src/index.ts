@@ -1,9 +1,15 @@
 import {
   clearOverlays,
   getAdvancedProfiles,
+  getEmpiricalTrackBiasStats,
+  getMeetingCardArchive,
   getMeetingSnapshots,
+  getOfficialResultsForMeeting,
   getOverlays,
+  getPerformanceForMeeting,
+  getPreRaceLocksForMeeting,
   getRaceSnapshots,
+  getResultsArchiveSummary,
   insertT2mLock,
   listLedger,
   recordOddsSnapshotsBatch,
@@ -12,6 +18,7 @@ import {
 } from "./d1Storage";
 import { attachAdvancedProfiles, syncAdvancedBatch } from "./hkjcAdvanced";
 import { buildFallbackMeeting, fetchLiveHkjcMeeting, refreshMeetingOddsOnly } from "./hkjcLive";
+import { applyFrozenOddsToRace, computeMinutesToPost, runLifecycleTick } from "./hkjcResults";
 import { buildBacktestSummary, evaluateMeeting } from "./quantEngine";
 import { Env, MeetingConfig, RawMeeting } from "./types";
 
@@ -20,7 +27,8 @@ interface ExecutionContext {
   passThroughOnException(): void;
 }
 
-const RAW_MEETING_CACHE_URL = "https://turfedge-internal.cache/raw-meeting-v3";
+const RAW_MEETING_CACHE_URL = "https://turfedge-internal.cache/raw-meeting-v4";
+const LIFECYCLE_THROTTLE_URL = "https://turfedge-internal.cache/lifecycle-throttle-v4";
 const BACKTEST_CACHE_KEY = "https://turfedge-internal.cache/backtest-v1";
 const MEETING_CACHE_TTL_S = 60;
 
@@ -227,7 +235,7 @@ export default {
         const body = {
           status: "ok",
           runtime: "cloudflare-workers",
-          version: "3.0.0",
+          version: "4.0.0",
           data_mode: meeting.data_mode,
           meeting_date: meeting.meeting_date,
           venue: meeting.venue,
@@ -242,11 +250,89 @@ export default {
 
       if (method === "GET" && path === "/api/meeting") {
         const config = parseConfig(url);
-        const [{ meeting, cacheHit }, overlays, advMap] = await Promise.all([
-          getOrFetchRawMeeting(env, ctx, false),
+        const { meeting, cacheHit } = await getOrFetchRawMeeting(env, ctx, false);
+        const [overlays, advMap, archivedCards, locksMap, resultsMap, perfMap, empBias] = await Promise.all([
           getOverlays(env.DB),
           getAdvancedProfiles(env.DB),
+          getMeetingCardArchive(env.DB, meeting.meeting_date, meeting.venue),
+          getPreRaceLocksForMeeting(env.DB, meeting.meeting_date, meeting.venue),
+          getOfficialResultsForMeeting(env.DB, meeting.meeting_date, meeting.venue),
+          getPerformanceForMeeting(env.DB, meeting.meeting_date, meeting.venue),
+          getEmpiricalTrackBiasStats(env.DB, meeting.meeting_date, meeting.venue),
         ]);
+
+        // Restore any missing or empty race cards from permanent D1 archive
+        const byNo = new Map(meeting.races.map((r) => [r.race_no, r]));
+        for (const [rNoStr, arch] of Object.entries(archivedCards)) {
+          const rNo = Number(rNoStr);
+          const cur = byNo.get(rNo);
+          if (!cur || !cur.runners.length) {
+            byNo.set(rNo, { ...arch, restored_from_archive: true });
+          }
+        }
+        meeting.races = Array.from(byNo.values()).sort((a, b) => a.race_no - b.race_no);
+
+        // Compute race lifecycle status, apply immutable frozen odds for locked/finished races
+        const nowMs = Date.now();
+        let needsLifecycleTick = false;
+        let finishedCount = 0;
+        let lockedCount = 0;
+        for (const race of meeting.races) {
+          const mtp = computeMinutesToPost(meeting.meeting_date, race.post_time_hkt, nowMs);
+          race.minutes_to_post = mtp;
+          const lock = locksMap[race.race_no] ?? null;
+          const res = resultsMap[race.race_no] ?? null;
+          const perf = perfMap[race.race_no] ?? null;
+          race.pre_race_lock = lock;
+          race.official_result = res;
+          race.result_evaluation = perf;
+
+          if (lock) {
+            applyFrozenOddsToRace(race, lock);
+            lockedCount++;
+          }
+          if (res) {
+            race.race_status = "FINISHED";
+            finishedCount++;
+          } else if (lock) {
+            race.race_status = "LOCKED_PRE_RACE";
+          } else if (mtp !== null && mtp <= 5.5 && mtp >= -4) {
+            race.race_status = "LOCKING_SOON";
+            needsLifecycleTick = true;
+          } else {
+            race.race_status = "UPCOMING";
+          }
+          if (!res && mtp !== null && mtp <= -5) {
+            needsLifecycleTick = true;
+          }
+        }
+
+        meeting.empirical_bias = empBias;
+        meeting.source_status.hkjc_official_results = {
+          status: finishedCount > 0 ? "Live" : lockedCount > 0 ? "Partial" : "Pending",
+          detail_zh: `完場賽果 ${finishedCount}/${meeting.races.length} 場 · 臨場作實 ${lockedCount} 場 · 歷史歸檔 ${empBias.total_hist_archived} 場`,
+          detail_en: `Official results ${finishedCount}/${meeting.races.length} · Pre-race locked ${lockedCount} · Archived ${empBias.total_hist_archived}`,
+        };
+
+        // Background throttled lifecycle tick when a race is in T-5m window or past post
+        if (needsLifecycleTick && meeting.data_mode === "HKJC_LIVE") {
+          const cache = caches.default;
+          const tReq = new Request(LIFECYCLE_THROTTLE_URL);
+          const hit = await cache.match(tReq);
+          if (!hit) {
+            ctx.waitUntil(
+              cache.put(
+                tReq,
+                new Response("1", { headers: { "Cache-Control": "public, max-age=45" } }),
+              ),
+            );
+            ctx.waitUntil(
+              runLifecycleTick(env.DB, meeting, nowMs).catch((e) =>
+                console.log(JSON.stringify({ event: "bg_lifecycle_error", error: String(e) })),
+              ),
+            );
+          }
+        }
 
         // Hydrate real HKJC running positions, 400m/200m sectionals, and barrier trials
         attachAdvancedProfiles(meeting, advMap);
@@ -259,7 +345,7 @@ export default {
           console.log(JSON.stringify({ event: "snapshot_read_error", error: String(err) }));
         }
 
-        const evaluated = evaluateMeeting(meeting, config, overlays);
+        const evaluated = evaluateMeeting(meeting, config, overlays, empBias);
         const payload = {
           ...evaluated,
           meta: {
@@ -289,6 +375,11 @@ export default {
             ...headers,
           },
         });
+      }
+
+      if (method === "GET" && path === "/api/results-archive") {
+        const archive = await getResultsArchiveSummary(env.DB, 120);
+        return jsonResponse(archive, 200, { "Cache-Control": "public, max-age=15" });
       }
 
       const snapMatch = path.match(/^\/api\/snapshots\/(\d+)$/);
@@ -445,6 +536,30 @@ export default {
           });
         }
 
+        if (method === "POST" && path === "/api/admin/sync/lifecycle") {
+          const { meeting } = await getOrFetchRawMeeting(env, ctx, true);
+          if (meeting.data_mode !== "HKJC_LIVE") {
+            return jsonResponse(
+              { ok: false, detail: "Live HKJC meeting unavailable for lifecycle sync" },
+              503,
+            );
+          }
+          const summary = await runLifecycleTick(env.DB, meeting, Date.now(), 6);
+          if (
+            summary.locked_races.length > 0 ||
+            summary.results_captured.length > 0 ||
+            summary.sectionals_synced.length > 0
+          ) {
+            ctx.waitUntil(caches.default.delete(new Request(RAW_MEETING_CACHE_URL)));
+          }
+          return jsonResponse({
+            ok: true,
+            action: "sync_lifecycle",
+            ...summary,
+            timestamp: new Date().toISOString(),
+          });
+        }
+
         const lockMatch = path.match(/^\/api\/admin\/lock-t2m\/(\d+)$/);
         if (method === "POST" && lockMatch) {
           const raceNo = parseInt(lockMatch[1], 10);
@@ -579,19 +694,43 @@ export default {
         console.log(JSON.stringify({ event: "cron_skip", reason: meeting.data_mode, cron: event.cron }));
         return;
       }
-      const res = await syncAdvancedBatch(env.DB, meeting, cacheHit ? 16 : 12);
+
+      // Priority 1: Always run lightweight lifecycle check (T-5m~T-3m lock + official results + sectionals feedback)
+      const lifecycle = await runLifecycleTick(env.DB, meeting, startedAt, 4);
       console.log(
         JSON.stringify({
-          event: "cron_sync_advanced",
+          event: "cron_lifecycle",
           cron: event.cron,
           meeting_date: meeting.meeting_date,
-          phase: res.phase,
-          fetched: res.fetched,
-          remaining: res.remaining,
-          coverage: res.coverage,
+          locked_races: lifecycle.locked_races,
+          results_captured: lifecycle.results_captured,
+          sectionals_synced: lifecycle.sectionals_synced,
+          ledger_settled: lifecycle.ledger_settled,
           ms: Date.now() - startedAt,
         }),
       );
+
+      // Priority 2: Every ~15m (when no race was just locked), advance historical horse/sectional backfill
+      const minute = new Date(startedAt).getUTCMinutes();
+      if (
+        minute % 15 < 2 &&
+        lifecycle.locked_races.length === 0 &&
+        lifecycle.results_captured.length === 0
+      ) {
+        const res = await syncAdvancedBatch(env.DB, meeting, cacheHit ? 14 : 10);
+        console.log(
+          JSON.stringify({
+            event: "cron_sync_advanced",
+            cron: event.cron,
+            meeting_date: meeting.meeting_date,
+            phase: res.phase,
+            fetched: res.fetched,
+            remaining: res.remaining,
+            coverage: res.coverage,
+            ms: Date.now() - startedAt,
+          }),
+        );
+      }
     } catch (err) {
       console.log(
         JSON.stringify({

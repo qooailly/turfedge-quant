@@ -192,3 +192,37 @@ export async function postUploadCsv(
   const data = await res.json();
   return { ok: true, status: res.status, rows_applied: data.rows_applied };
 }
+
+export async function fetchResultsArchive(): Promise<import('./types').ResultsArchiveResponse> {
+  const res = await fetch('/api/results-archive');
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  return res.json();
+}
+
+export async function postAdminSyncLifecycle(token: string): Promise<{
+  ok: boolean;
+  status: number;
+  detail?: string;
+  locked_races?: number[];
+  results_captured?: number[];
+  sectionals_synced?: number[];
+  ledger_settled?: number;
+}> {
+  const res = await fetch('/api/admin/sync/lifecycle', {
+    method: 'POST',
+    headers: getAdminHeaders(token),
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({ detail: `HTTP ${res.status}` }));
+    return { ok: false, status: res.status, detail: err.detail };
+  }
+  const data = await res.json();
+  return {
+    ok: true,
+    status: res.status,
+    locked_races: data.locked_races,
+    results_captured: data.results_captured,
+    sectionals_synced: data.sectionals_synced,
+    ledger_settled: data.ledger_settled,
+  };
+}

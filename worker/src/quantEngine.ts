@@ -1,4 +1,4 @@
-import { MeetingConfig, OverlayMap, PortfolioTicket, RawMeeting, RawRace, RawRunner } from "./types";
+import { EmpiricalBiasSummary, MeetingConfig, OverlayMap, PortfolioTicket, RawMeeting, RawRace, RawRunner } from "./types";
 
 const STERN_L2 = 0.81;
 const STERN_L3 = 0.68;
@@ -511,11 +511,17 @@ export function evaluateMeeting(
   rawMeeting: RawMeeting,
   config: MeetingConfig,
   overlays: OverlayMap = {},
+  empiricalBias?: EmpiricalBiasSummary,
 ) {
   const pFinalsByRace: Record<number, number[]> = {};
   const qinByRace: Record<number, number[][]> = {};
   const evaluatedRaces = rawMeeting.races.map((rawRace) => {
-    const bias = config.intraday_bias[rawRace.surface] ?? { theta_rail: 0, theta_pace: 0 };
+    const manualBias = config.intraday_bias[rawRace.surface] ?? { theta_rail: 0, theta_pace: 0 };
+    const empSurf = empiricalBias?.[rawRace.surface];
+    const bias = {
+      theta_rail: roundTo(clamp(manualBias.theta_rail + (empSurf?.theta_rail ?? 0), -1, 1), 3),
+      theta_pace: roundTo(clamp(manualBias.theta_pace + (empSurf?.theta_pace ?? 0), -1, 1), 3),
+    };
     const runnersCopy: RawRunner[] = rawRace.runners.map((r) => {
       const ov = overlays[`${rawRace.race_no}:${r.horse_no}`];
       if (!ov) return { ...r };
@@ -611,6 +617,7 @@ export function evaluateMeeting(
         p_top2: 0,
         p_top3: 0,
         p_place: 0,
+        place_ev: null,
         fair_win_odds: 0,
         expected_value: 0,
         win_trigger_odds: 0,
@@ -716,13 +723,14 @@ export function evaluateMeeting(
     for (let i = 0; i < n; i++) {
       const r = stage1[i];
       const pf = pFinals[i];
+      const odds = r.tote_odds;
       let ev: number;
       let trig: number;
-      if (config.rebate_active && r.tote_odds >= 2.0) {
-        ev = pf * r.tote_odds + (1 - pf) * 0.1;
+      if (config.rebate_active && odds >= 2.0) {
+        ev = pf * odds + (1 - pf) * 0.1;
         trig = (effMinEv - (1 - pf) * 0.1) / Math.max(pf, 1e-4);
       } else {
-        ev = pf * r.tote_odds;
+        ev = pf * odds;
         trig = effMinEv / Math.max(pf, 1e-4);
       }
       r.p_final = roundTo(pf, 4);
@@ -1058,6 +1066,12 @@ export function evaluateMeeting(
       track_width_m: rawRace.track_width_m,
       pool_investments: rawRace.pool_investments ?? {},
       odds_last_update: rawRace.odds_last_update ?? null,
+      race_status: rawRace.race_status ?? "UPCOMING",
+      minutes_to_post: rawRace.minutes_to_post ?? null,
+      pre_race_lock: rawRace.pre_race_lock ?? null,
+      official_result: rawRace.official_result ?? null,
+      result_evaluation: rawRace.result_evaluation ?? null,
+      restored_from_archive: rawRace.restored_from_archive ?? false,
       weights,
       intraday_bias: bias,
       hkausdiff: {
@@ -1480,13 +1494,14 @@ export function evaluateMeeting(
     .slice(0, 10);
 
   return {
-    engine_version: "TurfEdge Quant v3.0 (HKJC Sectionals + Running Pos + Cron D1)",
+    engine_version: "TurfEdge Quant v4.0 (Live T-3m Lock + Official Results Archive + Sectionals)",
     data_mode: rawMeeting.data_mode,
     meeting_date: rawMeeting.meeting_date,
     venue: rawMeeting.venue,
     venue_zh: rawMeeting.venue_zh,
     rail_summary: rawMeeting.rail_summary,
     advanced_coverage: rawMeeting.advanced_coverage,
+    empirical_bias: empiricalBias ?? rawMeeting.empirical_bias ?? null,
     telemetry: rawMeeting.telemetry,
     config,
     meeting_summary: {

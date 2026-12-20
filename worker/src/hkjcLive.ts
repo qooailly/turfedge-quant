@@ -230,7 +230,7 @@ async function fetchPoolScheduleGql(
   return derived;
 }
 
-async function fetchRaceOddsGql(
+export async function fetchRaceOddsGql(
   isoDate: string,
   venue: string,
   raceNo: number,
@@ -305,6 +305,16 @@ async function fetchRaceOddsGql(
   return { win, pla, qin, qpl, fct, lastUpdate };
 }
 
+export function parseLandingRaceNo(pageHtml: string): number | null {
+  const mHdr = pageHtml.match(/<div class="f_fs13"[^>]*>([\s\S]*?)<\/div>/i);
+  if (mHdr) {
+    const m = stripTags(mHdr[1]).match(/第\s*(\d+)\s*場|Race\s*(\d+)/i);
+    if (m) return parseInt(m[1] || m[2], 10);
+  }
+  const mFb = pageHtml.slice(0, 40000).match(/第\s*(\d+)\s*場\s*[-–]/);
+  return mFb ? parseInt(mFb[1], 10) : null;
+}
+
 function discoverActiveMeeting(zhHtml: string): {
   slashDate: string;
   isoDate: string;
@@ -312,21 +322,23 @@ function discoverActiveMeeting(zhHtml: string): {
   raceNos: number[];
 } {
   const re = /racedate=(\d{4}\/\d{2}\/\d{2})&(?:amp;)?Racecourse=(ST|HV)&(?:amp;)?RaceNo=(\d+)/gi;
-  const raceSet = new Set<number>([1]);
+  let maxRaceNo = 1;
   let slashDate = "";
   let venue = "";
   let m: RegExpExecArray | null;
   while ((m = re.exec(zhHtml)) !== null) {
     if (!slashDate) slashDate = m[1];
     if (!venue) venue = m[2].toUpperCase();
-    raceSet.add(parseInt(m[3], 10));
+    const rno = parseInt(m[3], 10);
+    if (Number.isFinite(rno) && rno > maxRaceNo) maxRaceNo = rno;
   }
   if (slashDate && venue) {
+    const raceNos = Array.from({ length: maxRaceNo }, (_, i) => i + 1);
     return {
       slashDate,
       isoDate: slashDate.replace(/\//g, "-"),
       venue,
-      raceNos: Array.from(raceSet).sort((a, b) => a - b),
+      raceNos,
     };
   }
   const md = zhHtml.match(/(\d{4})年(\d{1,2})月(\d{1,2})日/);
@@ -713,8 +725,9 @@ async function mapWithConcurrency<T, R>(
 }
 
 export async function fetchLiveHkjcMeeting(betfairConfigured: boolean): Promise<RawMeeting> {
-  // 1 subrequest: canonical zero-redirect ZH HTML (also reused as R1 ZH!)
+  // 1 subrequest: canonical zero-redirect ZH HTML (only reused for its actual RaceNo!)
   const zhLanding = await fetchText(HKJC_RACECARD_ZH_URL);
+  const landingRaceNo = parseLandingRaceNo(zhLanding);
   const { slashDate, isoDate, venue, raceNos } = discoverActiveMeeting(zhLanding);
 
   // Fetch remaining ZH RaceCard pages with concurrency 4 (1 landing + N-1 ZH = 11 subrequests, 0 redirects)
@@ -766,7 +779,7 @@ export async function fetchLiveHkjcMeeting(betfairConfigured: boolean): Promise<
   const [races, oddsResults, poolSchedule, weather] = await Promise.all([
     mapWithConcurrency(raceNos, 4, async (no) => {
       const zhUrl = `${HKJC_RACECARD_ZH_URL}?RaceDate=${slashDate}&Racecourse=${venue}&RaceNo=${no}`;
-      const zhHtml = no === 1 ? zhLanding : await fetchText(zhUrl);
+      const zhHtml = landingRaceNo !== null && no === landingRaceNo ? zhLanding : await fetchText(zhUrl);
       return buildRaceFromHtml(no, zhHtml);
     }),
     mapWithConcurrency(raceNos, 4, async (no): Promise<PromiseSettledResult<Awaited<ReturnType<typeof fetchRaceOddsGql>>>> => {

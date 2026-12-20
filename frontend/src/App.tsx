@@ -5,6 +5,7 @@ import {
   fetchMeeting,
   postAdminSyncAdvanced,
   postAdminSyncFull,
+  postAdminSyncLifecycle,
   postAdminSyncLive,
   postLockT2m,
   postSettleLock,
@@ -146,6 +147,25 @@ export const App: React.FC = () => {
     };
   }, [loadMeeting]);
 
+  // Smart race-day auto-refresh (30s near post/results window, 90s otherwise)
+  useEffect(() => {
+    if (!meeting || meeting.data_mode !== 'HKJC_LIVE') return;
+    const nearAction = meeting.races.some(
+      (r) =>
+        r.race_status === 'LOCKING_SOON' ||
+        (r.minutes_to_post !== null &&
+          r.minutes_to_post !== undefined &&
+          r.minutes_to_post <= 6 &&
+          r.minutes_to_post >= -15 &&
+          r.race_status !== 'FINISHED'),
+    );
+    const intervalMs = nearAction ? 30_000 : 90_000;
+    const timer = window.setInterval(() => {
+      loadMeeting(paramsRef.current);
+    }, intervalMs);
+    return () => window.clearInterval(timer);
+  }, [meeting, loadMeeting]);
+
   const handleParamsChange = (patch: Partial<MeetingQueryParams>) => {
     setParams((prev) => ({ ...prev, ...patch }));
   };
@@ -203,6 +223,32 @@ export const App: React.FC = () => {
             `Advanced sync (${res.phase}): Pos ${cov.history_parsed}/${cov.total_runners} · Sec ${cov.sectional_synced}/${cov.total_runners} · BT ${cov.barrier_trials_matched}`,
           )
         : t(lang, `進階同步批次完成 (${res.phase})`, `Advanced sync done (${res.phase})`),
+      'ok',
+    );
+  };
+
+  const handleSyncLifecycle = async () => {
+    const res = await postAdminSyncLifecycle(adminToken);
+    if (!res.ok) {
+      showToast(
+        res.status === 401
+          ? t(lang, '需要 Admin Token 才可同步賽果／作實 (HTTP 401)', 'Admin Token required (HTTP 401)')
+          : res.detail || `HTTP ${res.status}`,
+        'warn',
+      );
+      if (res.status === 401) setAdminOpen(true);
+      return;
+    }
+    await loadMeeting(params);
+    const lk = res.locked_races?.length ?? 0;
+    const rc = res.results_captured?.length ?? 0;
+    const sc = res.sectionals_synced?.length ?? 0;
+    showToast(
+      t(
+        lang,
+        `同步完成：臨場作實 ${lk} 場 · 新完場賽果 ${rc} 場 · 新分段 ${sc} 場`,
+        `Synced: locked ${lk} · results ${rc} · sectionals ${sc}`,
+      ),
       'ok',
     );
   };
@@ -382,9 +428,11 @@ export const App: React.FC = () => {
 
               {raceSubTab === 'overview' && (
                 <RaceOverview
+                  key={activeRace.race_no}
                   race={activeRace}
                   dailyCap={params.daily_cap}
                   totalDailyArmed={meeting.meeting_summary.total_armed_stake_hkd}
+                  empiricalBias={meeting.empirical_bias ?? null}
                   lang={lang}
                   onLockT2m={handleLockT2m}
                   locking={locking}
@@ -479,6 +527,7 @@ export const App: React.FC = () => {
           onSyncLive={handleSyncLive}
           onSyncFull={handleSyncFull}
           onSyncAdvanced={handleSyncAdvanced}
+          onSyncLifecycle={handleSyncLifecycle}
           onUploadCsv={handleUploadCsv}
         />
       )}

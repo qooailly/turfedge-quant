@@ -989,6 +989,7 @@ def evaluate_meeting(
     raw_meeting: Dict[str, Any],
     config: Dict[str, Any],
     custom_overlays: Optional[Dict[Tuple[int, int], Dict[str, float]]] = None,
+    empirical_bias: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     """Run full two-stage pipeline across all races and enforce daily capital cap."""
     mode = config.get("mode", "Mode B")
@@ -1010,7 +1011,12 @@ def evaluate_meeting(
     for raw_race in raw_meeting["races"]:
         race_no = raw_race["race_no"]
         surface = raw_race["surface"]
-        bias = intraday_map.get(surface, {"theta_rail": 0.0, "theta_pace": 0.0})
+        manual_bias = intraday_map.get(surface, {"theta_rail": 0.0, "theta_pace": 0.0})
+        emp_surf = (empirical_bias or {}).get(surface) or {}
+        bias = {
+            "theta_rail": round(_clamp(float(manual_bias.get("theta_rail", 0.0)) + float(emp_surf.get("theta_rail", 0.0)), -1.0, 1.0), 3),
+            "theta_pace": round(_clamp(float(manual_bias.get("theta_pace", 0.0)) + float(emp_surf.get("theta_pace", 0.0)), -1.0, 1.0), 3),
+        }
 
         runners_copy = []
         for r in raw_race["runners"]:
@@ -1118,6 +1124,12 @@ def evaluate_meeting(
             "track_width_m": raw_race["track_width_m"],
             "pool_investments": raw_race.get("pool_investments") or {},
             "odds_last_update": raw_race.get("odds_last_update"),
+            "race_status": raw_race.get("race_status", "UPCOMING"),
+            "minutes_to_post": raw_race.get("minutes_to_post"),
+            "pre_race_lock": raw_race.get("pre_race_lock"),
+            "official_result": raw_race.get("official_result"),
+            "result_evaluation": raw_race.get("result_evaluation"),
+            "restored_from_archive": bool(raw_race.get("restored_from_archive", False)),
             "weights": weights,
             "intraday_bias": bias,
             "hkausdiff": hkausdiff,
@@ -1325,13 +1337,14 @@ def evaluate_meeting(
     std_flexi = max(100, std_combos * 2)
 
     return {
-        "engine_version": "TurfEdge Quant v3.0 (HKJC Sectionals + Running Pos + Cron D1)",
+        "engine_version": "TurfEdge Quant v4.0 (Live T-3m Lock + Official Results Archive + Sectionals)",
         "data_mode": raw_meeting.get("data_mode", "OFFLINE_SEED"),
         "meeting_date": raw_meeting["meeting_date"],
         "venue": raw_meeting["venue"],
         "venue_zh": raw_meeting["venue_zh"],
         "rail_summary": raw_meeting["rail_summary"],
         "advanced_coverage": raw_meeting.get("advanced_coverage"),
+        "empirical_bias": empirical_bias if empirical_bias is not None else raw_meeting.get("empirical_bias"),
         "telemetry": raw_meeting["telemetry"],
         "config": {
             "mode": mode,

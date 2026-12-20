@@ -134,6 +134,93 @@ class Storage:
                     value TEXT NOT NULL,
                     updated_at TEXT NOT NULL
                 );
+
+                CREATE TABLE IF NOT EXISTS meeting_card_archive (
+                    meeting_date TEXT NOT NULL,
+                    venue TEXT NOT NULL,
+                    race_no INTEGER NOT NULL,
+                    race_name_zh TEXT NOT NULL,
+                    post_time_hkt TEXT,
+                    surface TEXT,
+                    rail_config TEXT,
+                    distance INTEGER,
+                    raw_race_json TEXT NOT NULL,
+                    captured_at TEXT NOT NULL,
+                    PRIMARY KEY (meeting_date, venue, race_no)
+                );
+
+                CREATE TABLE IF NOT EXISTS race_pre_race_locks (
+                    meeting_date TEXT NOT NULL,
+                    venue TEXT NOT NULL,
+                    race_no INTEGER NOT NULL,
+                    post_time_hkt TEXT,
+                    locked_at TEXT NOT NULL,
+                    minutes_before_post REAL,
+                    lock_source TEXT NOT NULL,
+                    banker_no INTEGER,
+                    banker_name_zh TEXT,
+                    banker_odds REAL,
+                    banker_p_final REAL,
+                    legs_json TEXT NOT NULL,
+                    final_odds_json TEXT NOT NULL,
+                    runners_eval_json TEXT NOT NULL,
+                    strategy_json TEXT NOT NULL,
+                    alpha_used REAL,
+                    PRIMARY KEY (meeting_date, venue, race_no)
+                );
+
+                CREATE TABLE IF NOT EXISTS race_official_results (
+                    meeting_date TEXT NOT NULL,
+                    venue TEXT NOT NULL,
+                    race_no INTEGER NOT NULL,
+                    race_name_zh TEXT,
+                    surface TEXT,
+                    rail_config TEXT,
+                    distance INTEGER,
+                    going_zh TEXT,
+                    race_class_zh TEXT,
+                    field_size INTEGER,
+                    top4_json TEXT NOT NULL,
+                    finishers_json TEXT NOT NULL,
+                    dividends_json TEXT NOT NULL,
+                    winner_draw INTEGER,
+                    winner_early_pos REAL,
+                    top3_avg_draw_pct REAL,
+                    top3_avg_early_pct REAL,
+                    sectional_synced INTEGER NOT NULL DEFAULT 0,
+                    fetched_at TEXT NOT NULL,
+                    PRIMARY KEY (meeting_date, venue, race_no)
+                );
+
+                CREATE TABLE IF NOT EXISTS historical_race_performance (
+                    meeting_date TEXT NOT NULL,
+                    venue TEXT NOT NULL,
+                    race_no INTEGER NOT NULL,
+                    surface TEXT,
+                    rail_config TEXT,
+                    distance INTEGER,
+                    has_pre_race_lock INTEGER NOT NULL DEFAULT 0,
+                    banker_no INTEGER,
+                    legs_json TEXT NOT NULL,
+                    top4_json TEXT NOT NULL,
+                    winner_no INTEGER,
+                    winner_win_div REAL,
+                    banker_won INTEGER NOT NULL DEFAULT 0,
+                    banker_placed INTEGER NOT NULL DEFAULT 0,
+                    qin_1b4l_hit INTEGER NOT NULL DEFAULT 0,
+                    qin_1b4l_return REAL NOT NULL DEFAULT 0,
+                    qpl_1b4l_hits INTEGER NOT NULL DEFAULT 0,
+                    qpl_1b4l_return REAL NOT NULL DEFAULT 0,
+                    tri_1b4l_hit INTEGER NOT NULL DEFAULT 0,
+                    tri_1b4l_return REAL NOT NULL DEFAULT 0,
+                    model_logloss REAL,
+                    pub_logloss REAL,
+                    final_logloss REAL,
+                    final_brier REAL,
+                    pub_brier REAL,
+                    evaluated_at TEXT NOT NULL,
+                    PRIMARY KEY (meeting_date, venue, race_no)
+                );
                 """
             )
 
@@ -708,5 +795,548 @@ class Storage:
                 """,
                 (key, value, now),
             )
+
+    # ------------------------------------------------------------
+    # v4.0 Permanent Archive: Racecards, Pre-Race Locks,
+    # Official Results, Performance Tracking & Empirical Bias
+    # ------------------------------------------------------------
+    def upsert_meeting_card_archive_batch(
+        self,
+        meeting_date: str,
+        venue: str,
+        races: List[Dict[str, Any]],
+        locked_race_nos: Optional[set] = None,
+        finished_race_nos: Optional[set] = None,
+    ) -> None:
+        locked = locked_race_nos or set()
+        finished = finished_race_nos or set()
+        writable = [
+            r for r in races
+            if r.get("runners")
+            and int(r["race_no"]) not in locked
+            and int(r["race_no"]) not in finished
+            and not r.get("restored_from_archive")
+        ]
+        if not writable:
+            return
+        now = datetime.now(timezone.utc).isoformat()
+        strip_keys = ("pre_race_lock", "official_result", "result_evaluation", "race_status", "minutes_to_post", "restored_from_archive")
+        with self._connect() as conn:
+            conn.executemany(
+                """
+                INSERT INTO meeting_card_archive (
+                    meeting_date, venue, race_no, race_name_zh, post_time_hkt,
+                    surface, rail_config, distance, raw_race_json, captured_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(meeting_date, venue, race_no) DO UPDATE SET
+                    race_name_zh = excluded.race_name_zh,
+                    post_time_hkt = excluded.post_time_hkt,
+                    surface = excluded.surface,
+                    rail_config = excluded.rail_config,
+                    distance = excluded.distance,
+                    raw_race_json = excluded.raw_race_json,
+                    captured_at = excluded.captured_at
+                """,
+                [
+                    (
+                        meeting_date, venue, int(r["race_no"]), r.get("race_name_zh") or "",
+                        r.get("post_time_hkt"), r.get("surface"), r.get("rail_config"),
+                        r.get("distance"),
+                        json.dumps({k: v for k, v in r.items() if k not in strip_keys}, ensure_ascii=False),
+                        now,
+                    )
+                    for r in writable
+                ],
+            )
+
+    def get_meeting_card_archive(self, meeting_date: str, venue: str) -> Dict[int, Dict[str, Any]]:
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT race_no, raw_race_json FROM meeting_card_archive WHERE meeting_date = ? AND venue = ? ORDER BY race_no ASC",
+                (meeting_date, venue),
+            ).fetchall()
+        out: Dict[int, Dict[str, Any]] = {}
+        for r in rows:
+            try:
+                out[int(r["race_no"])] = json.loads(r["raw_race_json"])
+            except Exception:
+                pass
+        return out
+
+    def get_pre_race_locks_for_meeting(self, meeting_date: str, venue: str) -> Dict[int, Dict[str, Any]]:
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT * FROM race_pre_race_locks WHERE meeting_date = ? AND venue = ? ORDER BY race_no ASC",
+                (meeting_date, venue),
+            ).fetchall()
+        out: Dict[int, Dict[str, Any]] = {}
+        for r in rows:
+            out[int(r["race_no"])] = {
+                "meeting_date": r["meeting_date"],
+                "venue": r["venue"],
+                "race_no": int(r["race_no"]),
+                "post_time_hkt": r["post_time_hkt"] or "—",
+                "locked_at": r["locked_at"],
+                "minutes_before_post": r["minutes_before_post"],
+                "lock_source": r["lock_source"],
+                "banker_no": r["banker_no"],
+                "banker_name_zh": r["banker_name_zh"] or "",
+                "banker_odds": r["banker_odds"],
+                "banker_p_final": r["banker_p_final"],
+                "legs": json.loads(r["legs_json"] or "[]"),
+                "final_odds": json.loads(r["final_odds_json"] or '{"win":{},"pla":{}}'),
+                "runners_eval": json.loads(r["runners_eval_json"] or "[]"),
+                "alpha_used": r["alpha_used"],
+            }
+        return out
+
+    def upsert_pre_race_lock(self, lock: Dict[str, Any]) -> bool:
+        with self._connect() as conn:
+            cur = conn.execute(
+                """
+                INSERT OR IGNORE INTO race_pre_race_locks (
+                    meeting_date, venue, race_no, post_time_hkt, locked_at,
+                    minutes_before_post, lock_source, banker_no, banker_name_zh,
+                    banker_odds, banker_p_final, legs_json, final_odds_json,
+                    runners_eval_json, strategy_json, alpha_used
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    lock["meeting_date"], lock["venue"], int(lock["race_no"]),
+                    lock.get("post_time_hkt"), lock["locked_at"], lock.get("minutes_before_post"),
+                    lock["lock_source"], lock.get("banker_no"), lock.get("banker_name_zh") or "",
+                    lock.get("banker_odds"), lock.get("banker_p_final"),
+                    json.dumps(lock.get("legs") or [], ensure_ascii=False),
+                    json.dumps(lock.get("final_odds") or {"win": {}, "pla": {}}),
+                    json.dumps(lock.get("runners_eval") or []),
+                    lock.get("strategy_json") or "{}",
+                    lock.get("alpha_used"),
+                ),
+            )
+            return cur.rowcount > 0
+
+    def get_official_results_for_meeting(self, meeting_date: str, venue: str) -> Dict[int, Dict[str, Any]]:
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT * FROM race_official_results WHERE meeting_date = ? AND venue = ? ORDER BY race_no ASC",
+                (meeting_date, venue),
+            ).fetchall()
+        out: Dict[int, Dict[str, Any]] = {}
+        for r in rows:
+            out[int(r["race_no"])] = {
+                "meeting_date": r["meeting_date"],
+                "venue": r["venue"],
+                "race_no": int(r["race_no"]),
+                "race_name_zh": r["race_name_zh"] or "",
+                "surface": r["surface"] or "Turf",
+                "rail_config": r["rail_config"] or "A",
+                "distance": int(r["distance"] or 1400),
+                "going_zh": r["going_zh"] or "好地",
+                "race_class_zh": r["race_class_zh"] or "",
+                "field_size": int(r["field_size"] or 0),
+                "top4": json.loads(r["top4_json"] or "[]"),
+                "finishers": json.loads(r["finishers_json"] or "[]"),
+                "dividends": json.loads(r["dividends_json"] or "{}"),
+                "winner_draw": r["winner_draw"],
+                "winner_early_pos": r["winner_early_pos"],
+                "top3_avg_draw_pct": r["top3_avg_draw_pct"],
+                "top3_avg_early_pct": r["top3_avg_early_pct"],
+                "sectional_synced": bool(r["sectional_synced"]),
+                "fetched_at": r["fetched_at"],
+            }
+        return out
+
+    def upsert_official_result(self, res: Dict[str, Any]) -> None:
+        with self._connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO race_official_results (
+                    meeting_date, venue, race_no, race_name_zh, surface, rail_config,
+                    distance, going_zh, race_class_zh, field_size, top4_json,
+                    finishers_json, dividends_json, winner_draw, winner_early_pos,
+                    top3_avg_draw_pct, top3_avg_early_pct, sectional_synced, fetched_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(meeting_date, venue, race_no) DO UPDATE SET
+                    race_name_zh = excluded.race_name_zh,
+                    surface = excluded.surface,
+                    rail_config = excluded.rail_config,
+                    distance = excluded.distance,
+                    going_zh = excluded.going_zh,
+                    race_class_zh = excluded.race_class_zh,
+                    field_size = excluded.field_size,
+                    top4_json = excluded.top4_json,
+                    finishers_json = excluded.finishers_json,
+                    dividends_json = excluded.dividends_json,
+                    winner_draw = excluded.winner_draw,
+                    winner_early_pos = excluded.winner_early_pos,
+                    top3_avg_draw_pct = excluded.top3_avg_draw_pct,
+                    top3_avg_early_pct = excluded.top3_avg_early_pct,
+                    fetched_at = excluded.fetched_at
+                """,
+                (
+                    res["meeting_date"], res["venue"], int(res["race_no"]),
+                    res.get("race_name_zh") or "", res.get("surface") or "Turf",
+                    res.get("rail_config") or "A", int(res.get("distance") or 1400),
+                    res.get("going_zh") or "好地", res.get("race_class_zh") or "",
+                    int(res.get("field_size") or 0),
+                    json.dumps(res.get("top4") or []),
+                    json.dumps(res.get("finishers") or [], ensure_ascii=False),
+                    json.dumps(res.get("dividends") or {}),
+                    res.get("winner_draw"), res.get("winner_early_pos"),
+                    res.get("top3_avg_draw_pct"), res.get("top3_avg_early_pct"),
+                    1 if res.get("sectional_synced") else 0,
+                    res["fetched_at"],
+                ),
+            )
+
+    def mark_result_sectional_synced(self, meeting_date: str, venue: str, race_no: int) -> None:
+        with self._connect() as conn:
+            conn.execute(
+                "UPDATE race_official_results SET sectional_synced = 1 WHERE meeting_date = ? AND venue = ? AND race_no = ?",
+                (meeting_date, venue, int(race_no)),
+            )
+
+    def upsert_historical_performance(self, meta: Dict[str, Any], ev: Dict[str, Any]) -> None:
+        now = datetime.now(timezone.utc).isoformat()
+        with self._connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO historical_race_performance (
+                    meeting_date, venue, race_no, surface, rail_config, distance,
+                    has_pre_race_lock, banker_no, legs_json, top4_json, winner_no,
+                    winner_win_div, banker_won, banker_placed, qin_1b4l_hit,
+                    qin_1b4l_return, qpl_1b4l_hits, qpl_1b4l_return, tri_1b4l_hit,
+                    tri_1b4l_return, model_logloss, pub_logloss, final_logloss,
+                    final_brier, pub_brier, evaluated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(meeting_date, venue, race_no) DO UPDATE SET
+                    has_pre_race_lock = excluded.has_pre_race_lock,
+                    banker_no = excluded.banker_no,
+                    legs_json = excluded.legs_json,
+                    top4_json = excluded.top4_json,
+                    winner_no = excluded.winner_no,
+                    winner_win_div = excluded.winner_win_div,
+                    banker_won = excluded.banker_won,
+                    banker_placed = excluded.banker_placed,
+                    qin_1b4l_hit = excluded.qin_1b4l_hit,
+                    qin_1b4l_return = excluded.qin_1b4l_return,
+                    qpl_1b4l_hits = excluded.qpl_1b4l_hits,
+                    qpl_1b4l_return = excluded.qpl_1b4l_return,
+                    tri_1b4l_hit = excluded.tri_1b4l_hit,
+                    tri_1b4l_return = excluded.tri_1b4l_return,
+                    model_logloss = excluded.model_logloss,
+                    pub_logloss = excluded.pub_logloss,
+                    final_logloss = excluded.final_logloss,
+                    final_brier = excluded.final_brier,
+                    pub_brier = excluded.pub_brier,
+                    evaluated_at = excluded.evaluated_at
+                """,
+                (
+                    meta["meeting_date"], meta["venue"], int(meta["race_no"]),
+                    meta.get("surface") or "Turf", meta.get("rail_config") or "A",
+                    int(meta.get("distance") or 1400),
+                    1 if ev.get("has_pre_race_lock") else 0,
+                    ev.get("banker_no"), json.dumps(ev.get("legs") or []),
+                    json.dumps(ev.get("top4") or []), ev.get("winner_no"),
+                    ev.get("winner_win_div"),
+                    1 if ev.get("banker_won") else 0,
+                    1 if ev.get("banker_placed") else 0,
+                    1 if ev.get("qin_1b4l_hit") else 0,
+                    float(ev.get("qin_1b4l_return") or 0),
+                    int(ev.get("qpl_1b4l_hits") or 0),
+                    float(ev.get("qpl_1b4l_return") or 0),
+                    1 if ev.get("tri_1b4l_hit") else 0,
+                    float(ev.get("tri_1b4l_return") or 0),
+                    ev.get("model_logloss"), ev.get("pub_logloss"),
+                    ev.get("final_logloss"), ev.get("final_brier"),
+                    ev.get("pub_brier"), now,
+                ),
+            )
+
+    def get_performance_for_meeting(self, meeting_date: str, venue: str) -> Dict[int, Dict[str, Any]]:
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT * FROM historical_race_performance WHERE meeting_date = ? AND venue = ? ORDER BY race_no ASC",
+                (meeting_date, venue),
+            ).fetchall()
+        out: Dict[int, Dict[str, Any]] = {}
+        for r in rows:
+            out[int(r["race_no"])] = {
+                "has_pre_race_lock": bool(r["has_pre_race_lock"]),
+                "banker_no": r["banker_no"],
+                "legs": json.loads(r["legs_json"] or "[]"),
+                "top4": json.loads(r["top4_json"] or "[]"),
+                "winner_no": r["winner_no"],
+                "winner_win_div": r["winner_win_div"],
+                "banker_won": bool(r["banker_won"]),
+                "banker_placed": bool(r["banker_placed"]),
+                "qin_1b4l_hit": bool(r["qin_1b4l_hit"]),
+                "qin_1b4l_return": float(r["qin_1b4l_return"] or 0),
+                "qpl_1b4l_hits": int(r["qpl_1b4l_hits"] or 0),
+                "qpl_1b4l_return": float(r["qpl_1b4l_return"] or 0),
+                "tri_1b4l_hit": bool(r["tri_1b4l_hit"]),
+                "tri_1b4l_return": float(r["tri_1b4l_return"] or 0),
+                "model_logloss": r["model_logloss"],
+                "pub_logloss": r["pub_logloss"],
+                "final_logloss": r["final_logloss"],
+                "final_brier": r["final_brier"],
+                "pub_brier": r["pub_brier"],
+            }
+        return out
+
+    def get_empirical_track_bias_stats(self, meeting_date: str, venue: str) -> Dict[str, Any]:
+        def _clamp(v: float, lo: float, hi: float) -> float:
+            return max(lo, min(hi, v))
+
+        with self._connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT meeting_date, venue, surface, rail_config, top3_avg_draw_pct, top3_avg_early_pct
+                FROM race_official_results
+                WHERE venue = ? AND top3_avg_draw_pct IS NOT NULL
+                ORDER BY meeting_date DESC, race_no DESC
+                LIMIT 200
+                """,
+                (venue,),
+            ).fetchall()
+
+        def _build(surface: str) -> Dict[str, Any]:
+            t_rows = [r for r in rows if r["meeting_date"] == meeting_date and (r["surface"] or "Turf") == surface]
+            h_rows = [r for r in rows if r["meeting_date"] < meeting_date and (r["surface"] or "Turf") == surface]
+
+            def _calc_raw(arr: list) -> Tuple[float, float]:
+                if not arr:
+                    return 0.0, 0.0
+                draw_m = sum(float(r["top3_avg_draw_pct"]) for r in arr) / len(arr)
+                e_arr = [float(r["top3_avg_early_pct"]) for r in arr if r["top3_avg_early_pct"] is not None]
+                early_m = sum(e_arr) / len(e_arr) if e_arr else 0.5
+                return _clamp((0.5 - draw_m) * 2.2, -1.0, 1.0), _clamp((0.5 - early_m) * 2.0, -1.0, 1.0)
+
+            tr_r, tr_p = _calc_raw(t_rows)
+            hr_r, hr_p = _calc_raw(h_rows)
+            nt, nh = len(t_rows), len(h_rows)
+            t_rail = _clamp(tr_r * (nt / (nt + 6)), -0.45, 0.45)
+            t_pace = _clamp(tr_p * (nt / (nt + 6)), -0.45, 0.45)
+            h_rail = _clamp(hr_r * (nh / (nh + 20)), -0.25, 0.25)
+            h_pace = _clamp(hr_p * (nh / (nh + 20)), -0.25, 0.25)
+            rail = round(_clamp(t_rail + h_rail, -0.55, 0.55), 3)
+            pace = round(_clamp(t_pace + h_pace, -0.55, 0.55), 3)
+            lbl = "泥地 AWT" if surface == "AWT" else "草地"
+            return {
+                "today_n": nt,
+                "hist_n": nh,
+                "raw_today_rail": round(tr_r, 3),
+                "raw_today_pace": round(tr_p, 3),
+                "raw_hist_rail": round(hr_r, 3),
+                "raw_hist_pace": round(hr_p, 3),
+                "theta_rail": rail,
+                "theta_pace": pace,
+                "note_zh": (
+                    f"{lbl} 尚無完場樣本，暫以中性基準運作"
+                    if nt == 0 and nh == 0
+                    else f"{lbl} 實測偏差（今日 {nt} 場 · 歷史 {nh} 場）：內外欄 {rail:+.2f} · 步速 {pace:+.2f}"
+                ),
+                "note_en": (
+                    f"{surface}: no finished sample yet"
+                    if nt == 0 and nh == 0
+                    else f"{surface} empirical (today {nt} · hist {nh}): rail {rail:+.2f} · pace {pace:+.2f}"
+                ),
+            }
+
+        turf = _build("Turf")
+        awt = _build("AWT")
+        return {
+            "Turf": turf,
+            "AWT": awt,
+            "total_today_finished": turf["today_n"] + awt["today_n"],
+            "total_hist_archived": turf["hist_n"] + awt["hist_n"],
+        }
+
+    def get_results_archive_summary(self, limit_races: int = 120) -> Dict[str, Any]:
+        with self._connect() as conn:
+            perf_rows = conn.execute(
+                "SELECT * FROM historical_race_performance ORDER BY meeting_date DESC, race_no DESC LIMIT ?",
+                (limit_races,),
+            ).fetchall()
+            res_rows = conn.execute(
+                """
+                SELECT meeting_date, venue, race_no, race_name_zh, surface, rail_config,
+                       distance, field_size, top4_json, dividends_json, winner_draw,
+                       top3_avg_draw_pct, top3_avg_early_pct, sectional_synced, fetched_at
+                FROM race_official_results
+                ORDER BY meeting_date DESC, race_no DESC LIMIT ?
+                """,
+                (limit_races,),
+            ).fetchall()
+            lock_rows = conn.execute(
+                """
+                SELECT meeting_date, venue, race_no, banker_no, banker_name_zh, banker_odds,
+                       legs_json, minutes_before_post, locked_at
+                FROM race_pre_race_locks
+                ORDER BY meeting_date DESC, race_no DESC LIMIT ?
+                """,
+                (limit_races,),
+            ).fetchall()
+
+        res_map = {(r["meeting_date"], r["venue"], int(r["race_no"])): r for r in res_rows}
+        lock_map = {(l["meeting_date"], l["venue"], int(l["race_no"])): l for l in lock_rows}
+        meetings = set()
+        locked_n = b_wins = b_places = qin_hits = qpl_hits = tri_hits = 0
+        qin_ret = qpl_ret = tri_ret = 0.0
+        f_ll_sum = p_ll_sum = f_br_sum = p_br_sum = 0.0
+        ll_n = br_n = 0
+        races_out = []
+
+        for p in perf_rows:
+            key = (p["meeting_date"], p["venue"], int(p["race_no"]))
+            meetings.add((p["meeting_date"], p["venue"]))
+            rm = res_map.get(key)
+            lm = lock_map.get(key)
+            divs = json.loads(rm["dividends_json"] or "{}") if rm else {}
+            if p["has_pre_race_lock"]:
+                locked_n += 1
+            if p["banker_won"]:
+                b_wins += 1
+            if p["banker_placed"]:
+                b_places += 1
+            if p["qin_1b4l_hit"]:
+                qin_hits += 1
+            qin_ret += float(p["qin_1b4l_return"] or 0)
+            qpl_hits += int(p["qpl_1b4l_hits"] or 0)
+            qpl_ret += float(p["qpl_1b4l_return"] or 0)
+            if p["tri_1b4l_hit"]:
+                tri_hits += 1
+            tri_ret += float(p["tri_1b4l_return"] or 0)
+            if p["final_logloss"] is not None and p["pub_logloss"] is not None:
+                f_ll_sum += float(p["final_logloss"])
+                p_ll_sum += float(p["pub_logloss"])
+                ll_n += 1
+            if p["final_brier"] is not None and p["pub_brier"] is not None:
+                f_br_sum += float(p["final_brier"])
+                p_br_sum += float(p["pub_brier"])
+                br_n += 1
+
+            races_out.append({
+                "meeting_date": p["meeting_date"],
+                "venue": p["venue"],
+                "race_no": int(p["race_no"]),
+                "race_name_zh": rm["race_name_zh"] if rm else f"第 {p['race_no']} 場",
+                "surface": p["surface"] or (rm["surface"] if rm else "Turf"),
+                "rail_config": p["rail_config"] or (rm["rail_config"] if rm else "A"),
+                "distance": int(p["distance"] or (rm["distance"] if rm else 1400)),
+                "sectional_synced": bool(rm["sectional_synced"]) if rm else False,
+                "has_pre_race_lock": bool(p["has_pre_race_lock"]),
+                "locked_at": lm["locked_at"] if lm else None,
+                "minutes_before_post": lm["minutes_before_post"] if lm else None,
+                "banker_no": p["banker_no"],
+                "banker_name_zh": lm["banker_name_zh"] if lm else "",
+                "banker_odds": lm["banker_odds"] if lm else None,
+                "legs": json.loads(p["legs_json"] or "[]"),
+                "top4": json.loads(p["top4_json"] or "[]"),
+                "winner_no": p["winner_no"],
+                "winner_draw": rm["winner_draw"] if rm else None,
+                "banker_won": bool(p["banker_won"]),
+                "banker_placed": bool(p["banker_placed"]),
+                "qin_1b4l_hit": bool(p["qin_1b4l_hit"]),
+                "qin_1b4l_return": float(p["qin_1b4l_return"] or 0),
+                "qpl_1b4l_hits": int(p["qpl_1b4l_hits"] or 0),
+                "qpl_1b4l_return": float(p["qpl_1b4l_return"] or 0),
+                "tri_1b4l_hit": bool(p["tri_1b4l_hit"]),
+                "tri_1b4l_return": float(p["tri_1b4l_return"] or 0),
+                "win_div": (divs.get("WIN") or [{}])[0].get("dividend", p["winner_win_div"]),
+                "qin_div": (divs.get("QIN") or [{}])[0].get("dividend"),
+                "tri_div": (divs.get("TRI") or [{}])[0].get("dividend"),
+                "qtt_div": (divs.get("QTT") or [{}])[0].get("dividend"),
+                "final_logloss": p["final_logloss"],
+                "pub_logloss": p["pub_logloss"],
+            })
+
+        n = len(perf_rows)
+        qin_cost = n * 40
+        qpl_cost = n * 40
+        tri_cost = n * 60
+        return {
+            "total_archived_races": n,
+            "total_meetings": len(meetings),
+            "pre_race_locked_races": locked_n,
+            "kpis": {
+                "banker_win_pct": round((b_wins / n) * 100, 1) if n else 0.0,
+                "banker_place_pct": round((b_places / n) * 100, 1) if n else 0.0,
+                "qin_hits": qin_hits,
+                "qin_stake_hkd": qin_cost,
+                "qin_return_hkd": round(qin_ret, 1),
+                "qin_roi_pct": round(((qin_ret - qin_cost) / qin_cost) * 100, 1) if qin_cost else 0.0,
+                "qpl_hits": qpl_hits,
+                "qpl_stake_hkd": qpl_cost,
+                "qpl_return_hkd": round(qpl_ret, 1),
+                "qpl_roi_pct": round(((qpl_ret - qpl_cost) / qpl_cost) * 100, 1) if qpl_cost else 0.0,
+                "tri_hits": tri_hits,
+                "tri_stake_hkd": tri_cost,
+                "tri_return_hkd": round(tri_ret, 1),
+                "tri_roi_pct": round(((tri_ret - tri_cost) / tri_cost) * 100, 1) if tri_cost else 0.0,
+                "final_logloss": round(f_ll_sum / ll_n, 4) if ll_n else None,
+                "pub_logloss": round(p_ll_sum / ll_n, 4) if ll_n else None,
+                "final_brier": round(f_br_sum / br_n, 4) if br_n else None,
+                "pub_brier": round(p_br_sum / br_n, 4) if br_n else None,
+            },
+            "races": races_out,
+        }
+
+    def auto_settle_ledger_by_race(
+        self,
+        meeting_date: str,
+        race_no: int,
+        top4: List[int],
+        dividends: Dict[str, List[Dict[str, Any]]],
+    ) -> int:
+        if len(top4) < 2:
+            return 0
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT * FROM t2m_audit_ledger WHERE meeting_date = ? AND race_no = ? AND status = 'LOCKED'",
+                (meeting_date, int(race_no)),
+            ).fetchall()
+            if not rows:
+                return 0
+            first, second = int(top4[0]), int(top4[1])
+            win_div = next((d["dividend"] for d in dividends.get("WIN", []) if d.get("nums") == [first]), None)
+            qin_pair = sorted([first, second])
+            qin_div = next(
+                (d["dividend"] for d in dividends.get("QIN", []) if sorted(d.get("nums", [])) == qin_pair),
+                None,
+            )
+            fct_div = next(
+                (d["dividend"] for d in dividends.get("FCT", []) if d.get("nums") == [first, second]),
+                None,
+            )
+            settled_at = datetime.now(timezone.utc).isoformat()
+            for r in rows:
+                tickets = json.loads(r["tickets_json"] or "[]")
+                total_stake = float(r["total_stake_hkd"])
+                payout = 0.0
+                for t in tickets:
+                    stake = float(t.get("stake_hkd") or t.get("preview_stake_hkd") or 0)
+                    if stake <= 0:
+                        continue
+                    nos = t.get("horse_nos") or []
+                    fb = float(t.get("odds") or 0)
+                    if t.get("pool") == "WIN" and nos == [first]:
+                        payout += stake * (win_div / 10.0 if win_div else fb)
+                    elif t.get("pool") == "QIN" and len(nos) == 2 and sorted(nos) == qin_pair:
+                        payout += stake * (qin_div / 10.0 if qin_div else fb)
+                    elif t.get("pool") == "FCT" and nos == [first, second]:
+                        payout += stake * (fct_div / 10.0 if fct_div else fb)
+                payout = round(payout, 1)
+                pnl = round(payout - total_stake, 1)
+                conn.execute(
+                    """
+                    UPDATE t2m_audit_ledger
+                    SET status = 'SETTLED', result_top4_json = ?, payout_hkd = ?, pnl_hkd = ?, settled_at = ?
+                    WHERE id = ?
+                    """,
+                    (json.dumps(top4), payout, pnl, settled_at, int(r["id"])),
+                )
+            return len(rows)
+
 
 

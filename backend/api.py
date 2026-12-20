@@ -31,6 +31,7 @@ from pydantic import BaseModel, Field
 
 from .hkjc_advanced import attach_advanced_profiles, sync_advanced_batch
 from .hkjc_live import fetch_live_hkjc_meeting, refresh_live_hkjc_odds
+from .hkjc_results import apply_frozen_odds_to_race, compute_minutes_to_post, run_lifecycle_tick
 from .quant_engine import evaluate_meeting
 from .seed_data import build_seed_meeting
 from .storage import Storage
@@ -169,7 +170,7 @@ state = AppState()
 
 app = FastAPI(
     title="TurfEdge Quant API",
-    version="2.2.0",
+    version="4.0.0",
     description="Hong Kong racing quantitative analytics engine with live HKJC RaceCard & GraphQL odds",
 )
 app.add_middleware(GZipMiddleware, minimum_size=500)
@@ -231,10 +232,57 @@ def _compute_meeting_cached(config: Dict[str, Any]) -> tuple[str, bytes, bool]:
         state.cache_hits += 1
         return etag, body, True
 
+    m = state.raw_meeting
+    m_date = m["meeting_date"]
+    venue = m["venue"]
     overlays = state.storage.get_overlays()
     adv_map = state.storage.get_advanced_profiles()
-    attach_advanced_profiles(state.raw_meeting, adv_map)
-    payload = evaluate_meeting(state.raw_meeting, config, custom_overlays=overlays)
+    arch = state.storage.get_meeting_card_archive(m_date, venue)
+    locks_map = state.storage.get_pre_race_locks_for_meeting(m_date, venue)
+    res_map = state.storage.get_official_results_for_meeting(m_date, venue)
+    perf_map = state.storage.get_performance_for_meeting(m_date, venue)
+    emp_bias = state.storage.get_empirical_track_bias_stats(m_date, venue)
+
+    # Restore missing races from archive
+    by_no = {r["race_no"]: r for r in m.get("races", [])}
+    for rno, ar in arch.items():
+        if rno not in by_no or not by_no[rno].get("runners"):
+            by_no[rno] = {**ar, "restored_from_archive": True}
+    m["races"] = [by_no[k] for k in sorted(by_no)]
+
+    finished_cnt = locked_cnt = 0
+    for race in m["races"]:
+        rno = race["race_no"]
+        mtp = compute_minutes_to_post(m_date, race.get("post_time_hkt"))
+        race["minutes_to_post"] = mtp
+        lock = locks_map.get(rno)
+        res = res_map.get(rno)
+        perf = perf_map.get(rno)
+        race["pre_race_lock"] = lock
+        race["official_result"] = res
+        race["result_evaluation"] = perf
+        if lock:
+            apply_frozen_odds_to_race(race, lock)
+            locked_cnt += 1
+        if res:
+            race["race_status"] = "FINISHED"
+            finished_cnt += 1
+        elif lock:
+            race["race_status"] = "LOCKED_PRE_RACE"
+        elif mtp is not None and -4 <= mtp <= 5.5:
+            race["race_status"] = "LOCKING_SOON"
+        else:
+            race["race_status"] = "UPCOMING"
+
+    m["empirical_bias"] = emp_bias
+    m.setdefault("source_status", {})["hkjc_official_results"] = {
+        "status": "Live" if finished_cnt > 0 else ("Partial" if locked_cnt > 0 else "Pending"),
+        "detail_zh": f"完場賽果 {finished_cnt}/{len(m['races'])} 場 · 臨場作實 {locked_cnt} 場 · 歷史歸檔 {emp_bias['total_hist_archived']} 場",
+        "detail_en": f"Official results {finished_cnt}/{len(m['races'])} · Pre-race locked {locked_cnt} · Archived {emp_bias['total_hist_archived']}",
+    }
+
+    attach_advanced_profiles(m, adv_map)
+    payload = evaluate_meeting(m, config, custom_overlays=overlays, empirical_bias=emp_bias)
     payload["meta"] = {
         "state_version": state.version,
         "last_synced_at": state.last_sync_at,
@@ -261,7 +309,7 @@ def _compute_meeting_cached(config: Dict[str, Any]) -> tuple[str, bytes, bool]:
 def health() -> Dict[str, Any]:
     return {
         "status": "ok",
-        "version": "2.2.0",
+        "version": "4.0.0",
         "data_mode": state.data_mode,
         "startup_note": state.startup_note,
         "state_version": state.version,
@@ -273,6 +321,11 @@ def health() -> Dict[str, Any]:
             "misses": state.cache_misses,
         },
     }
+
+
+@app.get("/api/results-archive")
+def get_results_archive() -> Dict[str, Any]:
+    return state.storage.get_results_archive_summary(120)
 
 
 @app.get("/api/meeting")
@@ -409,6 +462,20 @@ def admin_sync_advanced(_: str = Depends(require_admin)) -> Dict[str, Any]:
         "ok": True,
         "action": "sync_advanced",
         "meeting_date": state.raw_meeting.get("meeting_date"),
+        **res,
+        "timestamp": datetime.now(timezone.utc).isoformat(),
+    }
+
+
+@app.post("/api/admin/sync/lifecycle")
+def admin_sync_lifecycle(_: str = Depends(require_admin)) -> Dict[str, Any]:
+    if state.data_mode != "HKJC_LIVE":
+        raise HTTPException(status_code=503, detail="Live HKJC meeting unavailable for lifecycle sync")
+    res = run_lifecycle_tick(state.storage, state.raw_meeting, max_result_fetches=6)
+    state.bump_version()
+    return {
+        "ok": True,
+        "action": "sync_lifecycle",
         **res,
         "timestamp": datetime.now(timezone.utc).isoformat(),
     }

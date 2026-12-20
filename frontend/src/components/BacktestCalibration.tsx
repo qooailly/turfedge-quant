@@ -1,8 +1,8 @@
 import React, { useEffect, useState } from 'react';
-import { Loader2 } from 'lucide-react';
-import { fetchBacktest } from '../api';
+import { Loader2, Trophy } from 'lucide-react';
+import { fetchBacktest, fetchResultsArchive } from '../api';
 import { fmtHkd, t } from '../i18n';
-import { BacktestResponse, Lang } from '../types';
+import { BacktestResponse, Lang, ResultsArchiveResponse } from '../types';
 
 interface BacktestCalibrationProps {
   lang: Lang;
@@ -107,12 +107,16 @@ const CalibrationChart: React.FC<{ data: BacktestResponse['calibration_curve']; 
 
 export const BacktestCalibration: React.FC<BacktestCalibrationProps> = ({ lang }) => {
   const [data, setData] = useState<BacktestResponse | null>(null);
+  const [archive, setArchive] = useState<ResultsArchiveResponse | null>(null);
   const [err, setErr] = useState<string | null>(null);
 
   useEffect(() => {
     fetchBacktest()
       .then(setData)
       .catch((e) => setErr(String(e)));
+    fetchResultsArchive()
+      .then(setArchive)
+      .catch(() => {});
   }, []);
 
   if (err) return <div className="panel panel-body text-coral">{err}</div>;
@@ -126,17 +130,197 @@ export const BacktestCalibration: React.FC<BacktestCalibrationProps> = ({ lang }
   }
 
   const k = data.kpis;
+  const ak = archive?.kpis;
   return (
-    <div>
-      <div style={{ marginBottom: 12, fontSize: 12, color: 'var(--text-secondary)' }}>
-        <strong style={{ color: 'var(--text-primary)' }}>
-          {t(lang, 'SQLite 持久化向前滾動樣本外回測', 'SQLite Walk-Forward Out-of-Sample Audit')}
-        </strong>{' '}
-        · {data.total_races} {t(lang, '場', 'races')} · {data.seasons}
-        <span className="tag tag-amber" style={{ marginLeft: 8 }}>
-          {t(lang, '模擬歷史示範集', 'Simulated Benchmark Dataset')}
-        </span>
-      </div>
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
+      {/* Real Permanently Archived Official Results & Feedback Calibration */}
+      <section className="panel archive-panel">
+        <div className="panel-header" style={{ flexWrap: 'wrap', gap: 8 }}>
+          <h2 className="panel-title">
+            <Trophy size={14} className="text-emerald" />
+            <span>
+              {t(
+                lang,
+                '獨立保存實戰賽果歸檔與模型校準（持續回饋未來預測）',
+                'Permanent Live Results Archive & Feedback Calibration',
+              )}
+            </span>
+            <span className="tag tag-emerald">
+              {archive ? `${archive.total_archived_races} ${t(lang, '場已歸檔', 'archived')}` : '0'}
+            </span>
+            {archive && archive.total_meetings > 0 && (
+              <span className="tag tag-sky">
+                {archive.total_meetings} {t(lang, '個賽日', 'meetings')}
+              </span>
+            )}
+          </h2>
+          <div style={{ fontSize: 11, color: 'var(--text-secondary)' }}>
+            {t(
+              lang,
+              '每場完場自動保存官方名次／派彩／沿途走位／400m分段，並即時回饋場地偏差與校準模型。',
+              'Official results, dividends, running positions & sectionals persist in D1 and feed future track-bias priors.',
+            )}
+          </div>
+        </div>
+        <div className="panel-body">
+          {!archive || archive.total_archived_races === 0 ? (
+            <div style={{ fontSize: 12.5, color: 'var(--text-secondary)', padding: '6px 0' }}>
+              {t(
+                lang,
+                '暫未有實戰完場歸檔紀錄；每場開跑前 3–5 分鐘自動鎖定膽腳，完場後約 4 分鐘會自動寫入官方賽果與派彩。',
+                'No live archived results yet. Races auto-lock at T-5m~T-3m and archive official results ~4m after post time.',
+              )}
+            </div>
+          ) : (
+            <>
+              <div className="kpi-grid" style={{ marginBottom: 14 }}>
+                <div className="kpi-card">
+                  <div className="kpi-label">{t(lang, '實戰膽馬勝率 / 上名率', 'Banker Win / Place %')}</div>
+                  <div className="kpi-val text-emerald">
+                    {ak?.banker_win_pct.toFixed(1)}%{' '}
+                    <span className="text-sky" style={{ fontSize: 15 }}>
+                      / {ak?.banker_place_pct.toFixed(1)}%
+                    </span>
+                  </div>
+                  <div className="kpi-sub">
+                    {t(lang, `臨場鎖定 ${archive.pre_race_locked_races}/${archive.total_archived_races} 場`, `Locked ${archive.pre_race_locked_races}/${archive.total_archived_races} pre-race`)}
+                  </div>
+                </div>
+                <div className="kpi-card">
+                  <div className="kpi-label">{t(lang, '實戰 1膽4腳 連贏 ROI', 'Live 1B+4L QIN ROI')}</div>
+                  <div className={`kpi-val ${(ak?.qin_roi_pct ?? 0) >= 0 ? 'text-emerald' : 'text-coral'}`}>
+                    {(ak?.qin_roi_pct ?? 0) >= 0 ? '+' : ''}
+                    {ak?.qin_roi_pct.toFixed(1)}%
+                  </div>
+                  <div className="kpi-sub">
+                    {t(lang, `中 ${ak?.qin_hits} 次 · 派彩 $${ak?.qin_return_hkd.toFixed(0)} / 本 $${ak?.qin_stake_hkd}`, `Hits ${ak?.qin_hits} · Ret $${ak?.qin_return_hkd.toFixed(0)} / Cost $${ak?.qin_stake_hkd}`)}
+                  </div>
+                </div>
+                <div className="kpi-card">
+                  <div className="kpi-label">{t(lang, '實戰 1膽4腳 位置Q ROI', 'Live 1B+4L QPL ROI')}</div>
+                  <div className={`kpi-val ${(ak?.qpl_roi_pct ?? 0) >= 0 ? 'text-emerald' : 'text-coral'}`}>
+                    {(ak?.qpl_roi_pct ?? 0) >= 0 ? '+' : ''}
+                    {ak?.qpl_roi_pct.toFixed(1)}%
+                  </div>
+                  <div className="kpi-sub">
+                    {t(lang, `中 ${ak?.qpl_hits} 對 · 派彩 $${ak?.qpl_return_hkd.toFixed(0)} / 本 $${ak?.qpl_stake_hkd}`, `Hits ${ak?.qpl_hits} · Ret $${ak?.qpl_return_hkd.toFixed(0)} / Cost $${ak?.qpl_stake_hkd}`)}
+                  </div>
+                </div>
+                <div className="kpi-card">
+                  <div className="kpi-label">{t(lang, '實戰 1膽4腳 單T ROI', 'Live 1B+4L TRI ROI')}</div>
+                  <div className={`kpi-val ${(ak?.tri_roi_pct ?? 0) >= 0 ? 'text-emerald' : 'text-coral'}`}>
+                    {(ak?.tri_roi_pct ?? 0) >= 0 ? '+' : ''}
+                    {ak?.tri_roi_pct.toFixed(1)}%
+                  </div>
+                  <div className="kpi-sub">
+                    {t(lang, `中 ${ak?.tri_hits} 次 · 派彩 $${ak?.tri_return_hkd.toFixed(0)} / 本 $${ak?.tri_stake_hkd}`, `Hits ${ak?.tri_hits} · Ret $${ak?.tri_return_hkd.toFixed(0)} / Cost $${ak?.tri_stake_hkd}`)}
+                  </div>
+                </div>
+                <div className="kpi-card">
+                  <div className="kpi-label">{t(lang, '實戰 Log-Loss (模型 vs 公眾)', 'Live Log-Loss (Final vs Pub)')}</div>
+                  <div className="kpi-val text-sky" style={{ fontSize: 18 }}>
+                    {ak?.final_logloss !== null && ak?.final_logloss !== undefined ? ak.final_logloss.toFixed(3) : '—'}{' '}
+                    <span className="text-muted" style={{ fontSize: 13 }}>
+                      vs {ak?.pub_logloss !== null && ak?.pub_logloss !== undefined ? ak.pub_logloss.toFixed(3) : '—'}
+                    </span>
+                  </div>
+                  <div className="kpi-sub">
+                    Brier {ak?.final_brier !== null && ak?.final_brier !== undefined ? ak.final_brier.toFixed(3) : '—'}
+                  </div>
+                </div>
+              </div>
+
+              <div className="table-scroll">
+                <table className="data-table">
+                  <thead>
+                    <tr>
+                      <th>{t(lang, '賽日 / 場次', 'Date / Race')}</th>
+                      <th>{t(lang, '路程 / 跑道', 'Course')}</th>
+                      <th>{t(lang, '鎖定膽 / 4腳', 'Locked Banker / Legs')}</th>
+                      <th>{t(lang, '官方前四', 'Official Top-4')}</th>
+                      <th>{t(lang, '主要派彩 ($10)', 'Dividends ($10)')}</th>
+                      <th>{t(lang, '命中檢核', 'Hit Check')}</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {archive.races.map((rc) => (
+                      <tr key={`${rc.meeting_date}-${rc.venue}-${rc.race_no}`}>
+                        <td>
+                          <div className="mono" style={{ fontWeight: 700 }}>
+                            {rc.meeting_date} · {rc.venue} R{rc.race_no}
+                          </div>
+                          <div style={{ fontSize: 11, color: 'var(--text-secondary)' }}>{rc.race_name_zh}</div>
+                        </td>
+                        <td className="mono" style={{ fontSize: 11.5 }}>
+                          {rc.distance}m {rc.surface === 'AWT' ? 'AWT' : rc.rail_config}
+                          <div>
+                            {rc.sectional_synced ? (
+                              <span className="tag tag-emerald">{t(lang, '分段已入庫', 'Sec OK')}</span>
+                            ) : (
+                              <span className="tag tag-muted">{t(lang, '待分段', 'Sec Wait')}</span>
+                            )}
+                          </div>
+                        </td>
+                        <td>
+                          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4, alignItems: 'center' }}>
+                            <span className="tag tag-amber">
+                              {t(lang, '膽', 'B')} #{rc.banker_no ?? '—'} {rc.banker_name_zh}
+                              {rc.banker_odds ? ` (${rc.banker_odds.toFixed(1)})` : ''}
+                            </span>
+                            {rc.has_pre_race_lock ? (
+                              <span className="tag tag-sky">{t(lang, '臨場鎖', 'T-3m')}</span>
+                            ) : (
+                              <span className="tag tag-muted">{t(lang, '完場估', 'Est')}</span>
+                            )}
+                          </div>
+                          <div className="mono text-muted" style={{ fontSize: 10.5, marginTop: 2 }}>
+                            {t(lang, '腳', 'Legs')}: {rc.legs.map((n) => `#${n}`).join(' / ')}
+                          </div>
+                        </td>
+                        <td className="mono" style={{ fontWeight: 700, fontSize: 13 }}>
+                          {rc.top4.join(' - ')}
+                          {rc.winner_draw !== null && (
+                            <div className="text-muted" style={{ fontSize: 10.5, fontWeight: 400 }}>
+                              {t(lang, `頭馬 ${rc.winner_draw} 檔`, `Draw ${rc.winner_draw}`)}
+                            </div>
+                          )}
+                        </td>
+                        <td className="mono" style={{ fontSize: 11 }}>
+                          <div>WIN ${rc.win_div ?? '—'} · QIN ${rc.qin_div ?? '—'}</div>
+                          <div className="text-muted">TRI ${rc.tri_div ?? '—'} · QTT ${rc.qtt_div ?? '—'}</div>
+                        </td>
+                        <td>
+                          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4 }}>
+                            {rc.banker_won && <span className="tag tag-amber">{t(lang, '中獨贏', 'WIN')}</span>}
+                            {!rc.banker_won && rc.banker_placed && <span className="tag tag-sky">{t(lang, '入三甲', 'PLA')}</span>}
+                            {rc.qin_1b4l_hit && <span className="tag tag-emerald">{t(lang, `中連贏 $${rc.qin_1b4l_return}`, `QIN $${rc.qin_1b4l_return}`)}</span>}
+                            {rc.qpl_1b4l_hits > 0 && <span className="tag tag-emerald">{t(lang, `中PQ×${rc.qpl_1b4l_hits} $${rc.qpl_1b4l_return}`, `QPL×${rc.qpl_1b4l_hits}`)}</span>}
+                            {rc.tri_1b4l_hit && <span className="tag tag-amber">{t(lang, `中單T $${rc.tri_1b4l_return}`, `TRI $${rc.tri_1b4l_return}`)}</span>}
+                            {!rc.banker_placed && !rc.qin_1b4l_hit && rc.qpl_1b4l_hits === 0 && !rc.tri_1b4l_hit && (
+                              <span className="tag tag-muted">{t(lang, '未中', 'Miss')}</span>
+                            )}
+                          </div>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </>
+          )}
+        </div>
+      </section>
+
+      <div>
+        <div style={{ marginBottom: 12, fontSize: 12, color: 'var(--text-secondary)' }}>
+          <strong style={{ color: 'var(--text-primary)' }}>
+            {t(lang, 'SQLite 持久化向前滾動樣本外回測（示範基準）', 'SQLite Walk-Forward Out-of-Sample Audit (Baseline)')}
+          </strong>{' '}
+          · {data.total_races} {t(lang, '場', 'races')} · {data.seasons}
+          <span className="tag tag-amber" style={{ marginLeft: 8 }}>
+            {t(lang, '模擬歷史示範集', 'Simulated Benchmark Dataset')}
+          </span>
+        </div>
 
       <div className="kpi-grid">
         <div className="kpi-card">
@@ -260,6 +444,7 @@ export const BacktestCalibration: React.FC<BacktestCalibrationProps> = ({ lang }
           </table>
         </div>
       </section>
+      </div>
     </div>
   );
 };

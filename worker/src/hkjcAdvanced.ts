@@ -478,7 +478,7 @@ export function attachAdvancedProfiles(
   return cov;
 }
 
-async function recomputeSectionalAggregates(
+export async function recomputeSectionalAggregates(
   db: D1Database,
   activeBrands: string[],
   advMap: Record<string, HorseAdvancedRow>,

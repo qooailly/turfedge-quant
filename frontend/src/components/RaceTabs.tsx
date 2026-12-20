@@ -40,7 +40,11 @@ export const RaceTabs: React.FC<RaceTabsProps> = ({
             const isSelected = section === 'race' && selectedRaceNo === r.race_no;
             const st = r.strategy;
             let badge: React.ReactNode = null;
-            if (st.decision_status === 'PASS') {
+            if (r.race_status === 'FINISHED') {
+              badge = <span className="tag tag-emerald">{t(lang, '完', 'FT')}</span>;
+            } else if (r.race_status === 'LOCKED_PRE_RACE') {
+              badge = <span className="tag tag-amber">{t(lang, '鎖', 'LK')}</span>;
+            } else if (st.decision_status === 'PASS') {
               badge = <span className="tag tag-muted">P</span>;
             } else if (st.fade_favorite) {
               badge = <span className="tag tag-coral">{t(lang, '飛', 'F')}</span>;
@@ -56,7 +60,7 @@ export const RaceTabs: React.FC<RaceTabsProps> = ({
                 type="button"
                 className={`race-tab ${isSelected ? 'active' : ''}`}
                 onClick={() => onSelectRace(r.race_no)}
-                title={`R${r.race_no} ${t(lang, r.race_name_zh, r.race_name)} · ${r.surface === 'AWT' ? 'AWT' : r.rail_config} · ${st.decision_status === 'PASS' ? 'PASS' : st.fade_favorite ? t(lang, '飛大熱', 'Fade Fav') : st.has_steam ? 'STEAM' : 'EV+'}`}
+                title={`R${r.race_no} ${t(lang, r.race_name_zh, r.race_name)} · ${r.surface === 'AWT' ? 'AWT' : r.rail_config} · ${r.race_status === 'FINISHED' ? t(lang, '已完場', 'Official Result') : r.race_status === 'LOCKED_PRE_RACE' ? t(lang, '臨場已鎖定', 'Pre-Race Locked') : st.decision_status === 'PASS' ? 'PASS' : st.fade_favorite ? t(lang, '飛大熱', 'Fade Fav') : st.has_steam ? 'STEAM' : 'EV+'}`}
               >
                 <span className="mono">R{r.race_no}</span>
                 <span className={`tag ${r.surface === 'AWT' ? 'tag-amber' : 'tag-sky'}`}>

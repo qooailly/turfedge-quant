@@ -605,12 +605,35 @@ export const ExecutiveSummary: React.FC<ExecutiveSummaryProps> = ({
                     </td>
                     <td>
                       <div style={{ display: 'flex', flexDirection: 'column', gap: 3, alignItems: 'flex-start' }}>
-                        <span className={`tag ${st.decision_status === 'GO' ? 'tag-emerald' : st.decision_status === 'WATCHLIST' ? 'tag-amber' : 'tag-muted'}`}>
-                          {st.decision_status}
-                        </span>
-                        <span style={{ fontSize: 10.5, color: 'var(--text-secondary)' }}>
-                          {t(lang, sl.zh, sl.en)}
-                        </span>
+                        {r.race_status === 'FINISHED' && r.official_result ? (
+                          <>
+                            <span className="tag tag-emerald">
+                              {t(lang, `完場 ${r.official_result.top4.join('-')}`, `FT ${r.official_result.top4.join('-')}`)}
+                            </span>
+                            {r.result_evaluation?.banker_won && (
+                              <span className="tag tag-amber">{t(lang, '膽馬贏馬', 'Banker Won')}</span>
+                            )}
+                            {!r.result_evaluation?.banker_won && r.result_evaluation?.banker_placed && (
+                              <span className="tag tag-sky">{t(lang, '膽馬入三甲', 'Banker Placed')}</span>
+                            )}
+                          </>
+                        ) : r.race_status === 'LOCKED_PRE_RACE' ? (
+                          <>
+                            <span className="tag tag-amber">{t(lang, '臨場已作實', 'Locked T-3m')}</span>
+                            <span style={{ fontSize: 10.5, color: 'var(--text-secondary)' }}>
+                              {t(lang, sl.zh, sl.en)}
+                            </span>
+                          </>
+                        ) : (
+                          <>
+                            <span className={`tag ${st.decision_status === 'GO' ? 'tag-emerald' : st.decision_status === 'WATCHLIST' ? 'tag-amber' : 'tag-muted'}`}>
+                              {st.decision_status}
+                            </span>
+                            <span style={{ fontSize: 10.5, color: 'var(--text-secondary)' }}>
+                              {t(lang, sl.zh, sl.en)}
+                            </span>
+                          </>
+                        )}
                       </div>
                     </td>
                     <td className="num-col" style={{ fontWeight: 700 }}>

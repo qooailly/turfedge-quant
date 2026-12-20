@@ -2,8 +2,10 @@ import React, { useMemo, useState } from 'react';
 import {
   AlertTriangle,
   ArrowUpDown,
+  CheckCircle2,
   Lock,
   TrendingUp,
+  Trophy,
   Zap,
 } from 'lucide-react';
 import {
@@ -16,12 +18,13 @@ import {
   STYLE_LABELS,
   t,
 } from '../i18n';
-import { Lang, RaceData, Runner } from '../types';
+import { EmpiricalBiasSummary, Lang, RaceData, Runner } from '../types';
 
 interface RaceOverviewProps {
   race: RaceData;
   dailyCap: number;
   totalDailyArmed: number;
+  empiricalBias?: EmpiricalBiasSummary | null;
   lang: Lang;
   onLockT2m: (raceNo: number) => void;
   locking: boolean;
@@ -146,6 +149,7 @@ export const RaceOverview: React.FC<RaceOverviewProps> = ({
   race,
   dailyCap,
   totalDailyArmed,
+  empiricalBias,
   lang,
   onLockT2m,
   locking,
@@ -153,6 +157,7 @@ export const RaceOverview: React.FC<RaceOverviewProps> = ({
 }) => {
   const [sortKey, setSortKey] = useState<SortKey>('p_final');
   const [sortDir, setSortDir] = useState<'asc' | 'desc'>('desc');
+  const [showAllFinishers, setShowAllFinishers] = useState<boolean>(false);
   const [selectedHorseNo, setSelectedHorseNo] = useState<number>(() => {
     return race.strategy.value_anchor?.horse_no ?? race.runners[0]?.horse_no ?? 1;
   });
@@ -184,9 +189,239 @@ export const RaceOverview: React.FC<RaceOverviewProps> = ({
   const w = race.weights;
   const stratLabel = STRATEGY_LABELS[st.strategy_type] ?? { zh: st.strategy_type, en: st.strategy_type };
   const capPct = Math.min(100, (totalDailyArmed / Math.max(dailyCap, 1)) * 100);
+  const empSurf = empiricalBias?.[race.surface];
+  const lock = race.pre_race_lock;
+  const offRes = race.official_result;
+  const resEv = race.result_evaluation;
+  const lockedBankerNo = lock?.banker_no ?? resEv?.banker_no ?? null;
+  const lockedLegSet = new Set(lock ? lock.legs.map((l) => l.horse_no) : resEv?.legs ?? []);
+  const DIVIDEND_ORDER: Array<[string, string]> = [
+    ['WIN', t(lang, '獨贏', 'WIN')],
+    ['PLA', t(lang, '位置', 'PLA')],
+    ['QIN', t(lang, '連贏', 'QIN')],
+    ['QPL', t(lang, '位置Q', 'QPL')],
+    ['FCT', t(lang, '二重彩', 'FCT')],
+    ['TRI', t(lang, '單T', 'TRI')],
+    ['TCE', t(lang, '三重彩', 'TCE')],
+    ['FF', t(lang, '四連環', 'FF')],
+    ['QTT', t(lang, '四重彩', 'QTT')],
+  ];
+  const fmtLockedTime = (iso: string) => {
+    const dt = new Date(iso);
+    if (!Number.isFinite(dt.getTime())) return iso;
+    const hkt = new Date(dt.getTime() + 8 * 3600 * 1000);
+    return `${String(hkt.getUTCHours()).padStart(2, '0')}:${String(hkt.getUTCMinutes()).padStart(2, '0')} HKT`;
+  };
 
   return (
     <div>
+      {/* Empirical Track Bias Feedback Strip */}
+      {empSurf && (empSurf.today_n > 0 || empSurf.hist_n > 0) && (
+        <div className="emp-bias-strip">
+          <CheckCircle2 size={13} className="text-emerald" />
+          <span>{t(lang, empSurf.note_zh, empSurf.note_en)}</span>
+          <span className="tag tag-emerald" style={{ marginLeft: 'auto' }}>
+            {t(lang, '已自動回饋至未跑場次', 'Auto-applied to upcoming races')}
+          </span>
+        </div>
+      )}
+
+      {/* Pre-Race T-5m~T-3m Immutable Lock Banner */}
+      {lock && (
+        <section className="lock-banner">
+          <div className="lock-banner-head">
+            <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+              <Lock size={14} className="text-amber" />
+              <strong>
+                {t(
+                  lang,
+                  `臨場作實膽腳（開跑前 ${lock.minutes_before_post !== null ? lock.minutes_before_post.toFixed(1) : '3–5'} 分鐘鎖定 · ${fmtLockedTime(lock.locked_at)}）`,
+                  `Locked Pre-Race Picks (T-${lock.minutes_before_post !== null ? lock.minutes_before_post.toFixed(1) : '3-5'}m · ${fmtLockedTime(lock.locked_at)})`,
+                )}
+              </strong>
+              <span className="tag tag-amber">{t(lang, '賠率與膽腳已永久凍結', 'Frozen Snapshot')}</span>
+            </div>
+          </div>
+          <div className="lock-banner-body">
+            <div className="lock-pick-chip banker">
+              <span className="tag tag-amber">{t(lang, '作實膽', 'Banker')}</span>
+              <strong>#{lock.banker_no} {lock.banker_name_zh}</strong>
+              <span className="mono">{fmtOdds(lock.banker_odds)}</span>
+              {lock.banker_p_final !== null && (
+                <span className="mono text-sky">{fmtPct(lock.banker_p_final, 1)}</span>
+              )}
+            </div>
+            <div className="lock-legs-wrap">
+              <span style={{ fontSize: 11, color: 'var(--text-secondary)', fontWeight: 700 }}>
+                {t(lang, '4 隻作實配腳：', '4 Locked Legs:')}
+              </span>
+              {lock.legs.map((lg) => (
+                <span key={lg.horse_no} className="lock-pick-chip">
+                  <span className="mono" style={{ fontWeight: 700 }}>#{lg.horse_no}</span>
+                  <span>{t(lang, lg.horse_name_zh, lg.horse_name)}</span>
+                  <span className="mono text-muted">{fmtOdds(lg.odds)}</span>
+                </span>
+              ))}
+            </div>
+          </div>
+        </section>
+      )}
+
+      {/* Complete Official HKJC Result & 9-Pool Dividends Panel */}
+      {offRes && (
+        <section className="panel result-panel">
+          <div className="panel-header" style={{ flexWrap: 'wrap', gap: 8 }}>
+            <h2 className="panel-title">
+              <Trophy size={15} className="text-emerald" />
+              <span>
+                {t(
+                  lang,
+                  `官方完場完整賽果與派彩 · 前四名 ${offRes.top4.join(' - ')}`,
+                  `Official Result & Dividends · Top 4: ${offRes.top4.join(' - ')}`,
+                )}
+              </span>
+              <span className="tag tag-emerald">{t(lang, '已永久歸檔', 'Archived')}</span>
+              {offRes.sectional_synced ? (
+                <span className="tag tag-sky">{t(lang, '400m分段已回饋', 'Sectionals Synced')}</span>
+              ) : (
+                <span className="tag tag-muted">{t(lang, '待官方發布分段', 'Pending Sectionals')}</span>
+              )}
+            </h2>
+
+            {resEv && (
+              <div style={{ display: 'flex', flexWrap: 'wrap', gap: 5 }}>
+                {resEv.banker_won && <span className="tag tag-amber">{t(lang, `中獨贏 $${resEv.winner_win_div ?? '—'}`, `Banker WIN $${resEv.winner_win_div ?? '—'}`)}</span>}
+                {!resEv.banker_won && resEv.banker_placed && <span className="tag tag-sky">{t(lang, '膽馬入三甲', 'Banker Placed')}</span>}
+                {resEv.qin_1b4l_hit && <span className="tag tag-emerald">{t(lang, `中連贏 $${resEv.qin_1b4l_return}`, `QIN Hit $${resEv.qin_1b4l_return}`)}</span>}
+                {resEv.qpl_1b4l_hits > 0 && <span className="tag tag-emerald">{t(lang, `中位置Q ×${resEv.qpl_1b4l_hits} ($${resEv.qpl_1b4l_return})`, `QPL ×${resEv.qpl_1b4l_hits} ($${resEv.qpl_1b4l_return})`)}</span>}
+                {resEv.tri_1b4l_hit && <span className="tag tag-amber">{t(lang, `中單T $${resEv.tri_1b4l_return}`, `TRI Hit $${resEv.tri_1b4l_return}`)}</span>}
+                {!resEv.has_pre_race_lock && <span className="tag tag-muted">{t(lang, '完場補算檢核', 'Post-race Est Check')}</span>}
+              </div>
+            )}
+          </div>
+
+          <div className="panel-body" style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+            {/* Top-4 Podium */}
+            <div className="podium-grid">
+              {offRes.finishers
+                .filter((f) => f.pos !== null && f.pos >= 1 && f.pos <= 4)
+                .slice(0, 4)
+                .map((f) => {
+                  const isB = lockedBankerNo === f.horse_no;
+                  const isL = lockedLegSet.has(f.horse_no);
+                  return (
+                    <div key={`${f.pos}-${f.horse_no}`} className={`podium-card rank-${f.pos}`}>
+                      <div className="podium-rank">
+                        {t(lang, `第 ${f.pos} 名`, `#${f.pos}`)}
+                        {isB && <span className="tag tag-amber" style={{ marginLeft: 6 }}>{t(lang, '膽', 'B')}</span>}
+                        {!isB && isL && <span className="tag tag-sky" style={{ marginLeft: 6 }}>{t(lang, '腳', 'L')}</span>}
+                      </div>
+                      <div className="podium-horse">
+                        <span className="mono">#{f.horse_no}</span> {f.horse_name_zh}
+                      </div>
+                      <div className="podium-meta mono">
+                        {f.jockey_zh} · {t(lang, `${f.draw ?? '—'}檔`, `D${f.draw ?? '—'}`)} · {f.finish_time} · {f.win_odds ?? '—'}倍
+                      </div>
+                      {f.running_pos && (
+                        <div className="podium-meta mono text-muted">
+                          {t(lang, '走位', 'Pos')}: {f.running_pos}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+            </div>
+
+            {/* Official 9-Pool Dividends Grid */}
+            <div>
+              <div style={{ fontSize: 11.5, fontWeight: 700, marginBottom: 6, color: 'var(--text-secondary)' }}>
+                {t(lang, '官方派彩表（每注 HK$10）', 'Official HKJC Dividends (per HK$10 unit)')}
+              </div>
+              <div className="dividend-grid">
+                {DIVIDEND_ORDER.map(([code, label]) => {
+                  const list = offRes.dividends[code] || [];
+                  if (!list.length) return null;
+                  return (
+                    <div key={code} className="dividend-card">
+                      <div className="dividend-pool">{label}</div>
+                      {list.map((d, idx) => (
+                        <div key={`${code}-${idx}`} className="dividend-row mono">
+                          <span className="text-secondary">{d.comb}</span>
+                          <strong className="text-emerald">${d.dividend.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</strong>
+                        </div>
+                      ))}
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+
+            {/* Full Finishing Order Table */}
+            <div>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 6 }}>
+                <span style={{ fontSize: 11.5, fontWeight: 700, color: 'var(--text-secondary)' }}>
+                  {t(lang, `全場完整名次（共 ${offRes.finishers.length} 匹）`, `Full Finishing Order (${offRes.finishers.length} runners)`)}
+                </span>
+                {offRes.finishers.length > 6 && (
+                  <button
+                    type="button"
+                    className="btn"
+                    style={{ padding: '3px 9px', fontSize: 11 }}
+                    onClick={() => setShowAllFinishers((v) => !v)}
+                  >
+                    {showAllFinishers
+                      ? t(lang, '收起名次', 'Collapse')
+                      : t(lang, `展開全部 ${offRes.finishers.length} 匹`, `Show All ${offRes.finishers.length}`)}
+                  </button>
+                )}
+              </div>
+              <div className="table-scroll">
+                <table className="data-table">
+                  <thead>
+                    <tr>
+                      <th>{t(lang, '名次', 'Pos')}</th>
+                      <th>{t(lang, '馬號 / 馬名', 'Horse')}</th>
+                      <th>{t(lang, '騎師 / 練馬師', 'J / T')}</th>
+                      <th className="num-col">{t(lang, '檔位', 'Draw')}</th>
+                      <th>{t(lang, '頭馬距離', 'Margin')}</th>
+                      <th>{t(lang, '沿途走位', 'Run Pos')}</th>
+                      <th className="num-col">{t(lang, '完成時間', 'Time')}</th>
+                      <th className="num-col">{t(lang, '獨贏賠率', 'Win Odds')}</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {(showAllFinishers ? offRes.finishers : offRes.finishers.slice(0, 6)).map((f) => {
+                      const isB = lockedBankerNo === f.horse_no;
+                      const isL = lockedLegSet.has(f.horse_no);
+                      return (
+                        <tr
+                          key={`fin-${f.horse_no}-${f.pos_label}`}
+                          className={isB ? 'res-row-banker' : isL ? 'res-row-leg' : ''}
+                        >
+                          <td className="mono" style={{ fontWeight: 700 }}>{f.pos_label}</td>
+                          <td>
+                            <span className="mono" style={{ fontWeight: 700, marginRight: 5 }}>#{f.horse_no}</span>
+                            <strong>{f.horse_name_zh}</strong>
+                            {isB && <span className="tag tag-amber" style={{ marginLeft: 5 }}>{t(lang, '膽', 'B')}</span>}
+                            {!isB && isL && <span className="tag tag-sky" style={{ marginLeft: 5 }}>{t(lang, '腳', 'L')}</span>}
+                          </td>
+                          <td style={{ fontSize: 11.5 }}>{f.jockey_zh} / {f.trainer_zh}</td>
+                          <td className="num-col mono">{f.draw ?? '—'}</td>
+                          <td className="mono" style={{ fontSize: 11.5 }}>{f.margin || '—'}</td>
+                          <td className="mono" style={{ fontSize: 11.5 }}>{f.running_pos || '—'}</td>
+                          <td className="num-col mono">{f.finish_time || '—'}</td>
+                          <td className="num-col mono">{f.win_odds !== null ? f.win_odds.toFixed(1) : '—'}</td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+        </section>
+      )}
+
       {/* Dynamic alpha/gamma strip */}
       <div className="alpha-strip">
         <div className="alpha-bar-wrap">

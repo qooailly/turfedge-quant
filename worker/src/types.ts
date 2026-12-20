@@ -121,6 +121,139 @@ export interface RawRunner {
   custom_override?: boolean;
 }
 
+export type RaceLifecycleStatus = "UPCOMING" | "LOCKING_SOON" | "LOCKED_PRE_RACE" | "FINISHED";
+
+export interface LockedLegPick {
+  horse_no: number;
+  horse_name: string;
+  horse_name_zh: string;
+  odds: number;
+  p_final: number;
+  draw?: number;
+}
+
+export interface FrozenOddsSnapshot {
+  win: Record<string, number>;
+  pla: Record<string, number>;
+  qin?: Record<string, number>;
+  qpl?: Record<string, number>;
+  fct?: Record<string, number>;
+}
+
+export interface PreRaceLock {
+  meeting_date: string;
+  venue: string;
+  race_no: number;
+  post_time_hkt: string;
+  locked_at: string;
+  minutes_before_post: number | null;
+  lock_source: string;
+  banker_no: number | null;
+  banker_name_zh: string;
+  banker_odds: number | null;
+  banker_p_final: number | null;
+  legs: LockedLegPick[];
+  final_odds: FrozenOddsSnapshot;
+  runners_eval?: Array<{
+    horse_no: number;
+    p_model: number;
+    p_public: number;
+    p_final: number;
+    tote_odds: number;
+  }>;
+  alpha_used: number | null;
+}
+
+export interface OfficialFinisher {
+  pos: number | null;
+  pos_label: string;
+  horse_no: number;
+  horse_name_zh: string;
+  brand_code: string;
+  jockey_zh: string;
+  trainer_zh: string;
+  wt: number | null;
+  horse_weight: number | null;
+  draw: number | null;
+  margin: string;
+  running_pos: string;
+  running_pos_nums: number[];
+  finish_time: string;
+  win_odds: number | null;
+}
+
+export interface DividendEntry {
+  comb: string;
+  nums: number[];
+  dividend: number;
+}
+
+export type DividendsMap = Record<string, DividendEntry[]>;
+
+export interface OfficialRaceResult {
+  meeting_date: string;
+  venue: string;
+  race_no: number;
+  race_name_zh: string;
+  surface: string;
+  rail_config: string;
+  distance: number;
+  going_zh: string;
+  race_class_zh: string;
+  field_size: number;
+  top4: number[];
+  finishers: OfficialFinisher[];
+  dividends: DividendsMap;
+  winner_draw: number | null;
+  winner_early_pos: number | null;
+  top3_avg_draw_pct: number | null;
+  top3_avg_early_pct: number | null;
+  sectional_synced: boolean;
+  fetched_at: string;
+}
+
+export interface RaceResultEvaluation {
+  has_pre_race_lock: boolean;
+  banker_no: number | null;
+  legs: number[];
+  top4: number[];
+  winner_no: number | null;
+  winner_win_div: number | null;
+  banker_won: boolean;
+  banker_placed: boolean;
+  qin_1b4l_hit: boolean;
+  qin_1b4l_return: number;
+  qpl_1b4l_hits: number;
+  qpl_1b4l_return: number;
+  tri_1b4l_hit: boolean;
+  tri_1b4l_return: number;
+  model_logloss: number | null;
+  pub_logloss: number | null;
+  final_logloss: number | null;
+  final_brier: number | null;
+  pub_brier: number | null;
+}
+
+export interface SurfaceEmpiricalBias {
+  today_n: number;
+  hist_n: number;
+  raw_today_rail: number;
+  raw_today_pace: number;
+  raw_hist_rail: number;
+  raw_hist_pace: number;
+  theta_rail: number;
+  theta_pace: number;
+  note_zh: string;
+  note_en: string;
+}
+
+export interface EmpiricalBiasSummary {
+  Turf: SurfaceEmpiricalBias;
+  AWT: SurfaceEmpiricalBias;
+  total_today_finished: number;
+  total_hist_archived: number;
+}
+
 export interface RawRace {
   race_no: number;
   race_name: string;
@@ -149,6 +282,12 @@ export interface RawRace {
   real_fct_odds?: Record<string, number>;
   pool_investments?: Record<string, number>;
   odds_last_update?: string | null;
+  race_status?: RaceLifecycleStatus;
+  minutes_to_post?: number | null;
+  pre_race_lock?: PreRaceLock | null;
+  official_result?: OfficialRaceResult | null;
+  result_evaluation?: RaceResultEvaluation | null;
+  restored_from_archive?: boolean;
   runners: RawRunner[];
 }
 
@@ -169,6 +308,7 @@ export interface RawMeeting {
   rail_summary: string;
   pool_schedule?: PoolSchedule;
   advanced_coverage?: AdvancedCoverage;
+  empirical_bias?: EmpiricalBiasSummary;
   telemetry: {
     going: string;
     going_zh: string;

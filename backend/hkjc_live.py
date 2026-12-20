@@ -180,17 +180,31 @@ def _parse_float(val: Any) -> Optional[float]:
         return None
 
 
-def _discover_active_meeting(zh_r1_html: str) -> Tuple[str, str, str, List[int]]:
-    """Return (slash_date, iso_date, venue_code, sorted_race_nos)."""
+def parse_landing_race_no(page_html: str) -> Optional[int]:
+    """Detect which RaceNo HKJC's default RaceCard page actually returned."""
+    m_hdr = re.search(r'<div class="f_fs13"[^>]*>(.*?)</div>', page_html, re.S)
+    if m_hdr:
+        m = re.search(r"第\s*(\d+)\s*場|Race\s*(\d+)", _strip_tags(m_hdr.group(1)), re.I)
+        if m:
+            return int(m.group(1) or m.group(2))
+    m_fb = re.search(r"第\s*(\d+)\s*場\s*[-–]", page_html[:40000])
+    if m_fb:
+        return int(m_fb.group(1))
+    return None
+
+
+def _discover_active_meeting(zh_landing_html: str) -> Tuple[str, str, str, List[int]]:
+    """Return (slash_date, iso_date, venue_code, contiguous sorted_race_nos 1..N)."""
     matches = re.findall(
         r"racedate=(\d{4}/\d{2}/\d{2})&(?:amp;)?Racecourse=(ST|HV)&(?:amp;)?RaceNo=(\d+)",
-        zh_r1_html,
+        zh_landing_html,
         re.I,
     )
     if matches:
         slash_date = matches[0][0]
         venue = matches[0][1].upper()
-        race_nos = sorted({1} | {int(m[2]) for m in matches})
+        max_no = max(int(m[2]) for m in matches)
+        race_nos = list(range(1, max(1, max_no) + 1))
         return slash_date, slash_date.replace("/", "-"), venue, race_nos
 
     # Fallback from Chinese header text: "2026年12月20日, 星期日, 沙田, 12:30"
@@ -814,6 +828,7 @@ def _fetch_single_race_pair(slash_date: str, venue: str, race_no: int, zh_cached
 def fetch_live_hkjc_meeting(storage: Any = None) -> Dict[str, Any]:
     """Fetch complete active HKJC meeting (all races ZH/EN + live GraphQL odds + HKO weather)."""
     zh_landing = _http_get_text(f"{HKJC_RACECARD_BASE}/Chinese/Racing/RaceCard.aspx")
+    landing_race_no = parse_landing_race_no(zh_landing)
     slash_date, iso_date, venue, race_nos = _discover_active_meeting(zh_landing)
     if not race_nos:
         raise RuntimeError("Could not discover active HKJC meeting from RaceCard.aspx")
@@ -821,7 +836,13 @@ def fetch_live_hkjc_meeting(storage: Any = None) -> Dict[str, Any]:
     races_by_no: Dict[int, Dict[str, Any]] = {}
     with ThreadPoolExecutor(max_workers=8) as pool:
         futs = {
-            pool.submit(_fetch_single_race_pair, slash_date, venue, no, zh_landing if no == 1 else None): no
+            pool.submit(
+                _fetch_single_race_pair,
+                slash_date,
+                venue,
+                no,
+                zh_landing if (landing_race_no is not None and no == landing_race_no) else None,
+            ): no
             for no in race_nos
         }
         for fut in as_completed(futs):

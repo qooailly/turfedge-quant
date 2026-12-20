@@ -242,6 +242,113 @@ class TestQuantEngineAndAPI(unittest.TestCase):
         self.assertEqual(bt["K010"]["bt_pos"], "1-1-1")
         self.assertEqual(bt["K010"]["bt_comment_zh"], "中段起放出，推騎下帶到")
 
+    def test_v4_landing_race_no_results_parser_and_archive(self) -> None:
+        from backend.hkjc_live import _discover_active_meeting, parse_landing_race_no
+        from backend.hkjc_results import evaluate_race_performance, parse_local_results_html
+
+        # 1. Landing page switched to Race 2 after Race 1 finished
+        r2_landing = """
+        <div class="f_fs13">第 2 場 - 壁球1600米讓賽<br />2026年12月20日, 星期日, 沙田, 13:00</div>
+        <a href="?racedate=2026/12/20&Racecourse=ST&RaceNo=2">2</a>
+        <a href="?racedate=2026/12/20&Racecourse=ST&RaceNo=11">11</a>
+        """
+        self.assertEqual(parse_landing_race_no(r2_landing), 2)
+        _, iso_date, venue, race_nos = _discover_active_meeting(r2_landing)
+        self.assertEqual(iso_date, "2026-12-20")
+        self.assertEqual(venue, "ST")
+        self.assertEqual(race_nos, list(range(1, 12)))
+
+        # 2. LocalResults parser with rowspan dividends
+        res_html = """
+        <table>
+          <tr><th>名次</th><th>馬號</th><th>馬名</th><th>騎師</th><th>練馬師</th><th>實際負磅</th><th>排位體重</th><th>檔位</th><th>頭馬距離</th><th>沿途走位</th><th>完成時間</th><th>獨贏賠率</th></tr>
+          <tr><td>1</td><td>1</td><td>精算無雙 &nbsp;(L438)</td><td>蔡明紹</td><td>蔡約翰</td><td>135</td><td>1138</td><td>14</td><td>---</td><td>7 5 5 1</td><td>1:22.48</td><td>7.8</td></tr>
+          <tr><td>2</td><td>6</td><td>逍遙 &nbsp;(L388)</td><td>潘頓</td><td>游達榮</td><td>128</td><td>1155</td><td>2</td><td>1/2</td><td>6 7 6 2</td><td>1:22.57</td><td>1.4</td></tr>
+          <tr><td>3</td><td>11</td><td>量子猴王 &nbsp;(L393)</td><td>田泰安</td><td>告東尼</td><td>124</td><td>1048</td><td>9</td><td>3/4</td><td>9 10 8 3</td><td>1:22.61</td><td>18</td></tr>
+          <tr><td>4</td><td>12</td><td>禪勝閃亮 &nbsp;(L051)</td><td>紀仁安</td><td>呂健威</td><td>123</td><td>1005</td><td>6</td><td>2-1/2</td><td>5 6 7 4</td><td>1:22.89</td><td>33</td></tr>
+          <tr><td>WV</td><td>9</td><td>退出馬 (L999)</td><td>-</td><td>-</td><td>120</td><td>-</td><td>-</td><td>-</td><td>-</td><td>-</td><td>-</td></tr>
+        </table>
+        <table>
+          <tr><th>派彩</th></tr>
+          <tr><td>彩池</td><td>勝出組合</td><td>派彩 (HK$)</td></tr>
+          <tr><td>獨贏</td><td>1</td><td>78.50</td></tr>
+          <tr><td>位置</td><td>1</td><td>17.50</td></tr>
+          <tr><td>6</td><td>11.00</td></tr>
+          <tr><td>11</td><td>33.50</td></tr>
+          <tr><td>連贏</td><td>1,6</td><td>43.00</td></tr>
+          <tr><td>位置Q</td><td>1,6</td><td>21.00</td></tr>
+          <tr><td>1,11</td><td>132.50</td></tr>
+          <tr><td>6,11</td><td>57.00</td></tr>
+          <tr><td>單T</td><td>1,6,11</td><td>225.00</td></tr>
+          <tr><td>四重彩</td><td>1,6,11,12</td><td>11,689.00</td></tr>
+        </table>
+        """
+        parsed = parse_local_results_html(res_html)
+        self.assertTrue(parsed["isOfficial"])
+        self.assertEqual(parsed["top4"], [1, 6, 11, 12])
+        self.assertEqual(len(parsed["dividends"]["PLA"]), 3)
+        self.assertEqual(len(parsed["dividends"]["QPL"]), 3)
+        self.assertEqual(parsed["dividends"]["QTT"][0]["dividend"], 11689.0)
+
+        # 3. Performance evaluation against locked 1B+4L
+        ev = evaluate_race_performance(
+            {
+                "has_pre_race_lock": True,
+                "banker_no": 1,
+                "legs": [6, 11, 2, 4],
+                "runners_eval": [
+                    {"horse_no": 1, "p_model": 0.25, "p_public": 0.12, "p_final": 0.16},
+                    {"horse_no": 6, "p_model": 0.30, "p_public": 0.55, "p_final": 0.45},
+                    {"horse_no": 11, "p_model": 0.15, "p_public": 0.08, "p_final": 0.10},
+                    {"horse_no": 12, "p_model": 0.30, "p_public": 0.25, "p_final": 0.29},
+                ],
+            },
+            parsed,
+        )
+        self.assertTrue(ev["banker_won"])
+        self.assertTrue(ev["qin_1b4l_hit"])
+        self.assertEqual(ev["qin_1b4l_return"], 43.0)
+        self.assertEqual(ev["qpl_1b4l_hits"], 2)
+        self.assertEqual(ev["qpl_1b4l_return"], 153.5)
+        self.assertTrue(ev["tri_1b4l_hit"])
+        self.assertEqual(ev["tri_1b4l_return"], 225.0)
+        self.assertLess(ev["final_logloss"], ev["pub_logloss"])
+
+        # 4. Storage round-trip for archive, lock, official result, perf, empirical bias
+        with tempfile.TemporaryDirectory() as td:
+            st = Storage(db_path=Path(td) / "v4_test.db")
+            st.upsert_official_result({
+                "meeting_date": "2026-12-20",
+                "venue": "ST",
+                "race_no": 1,
+                "race_name_zh": "帆船1400米讓賽",
+                "surface": "Turf",
+                "rail_config": "C+3",
+                "distance": 1400,
+                "going_zh": "好地",
+                "race_class_zh": "第四班",
+                "field_size": 14,
+                "top4": [1, 6, 11, 12],
+                "finishers": parsed["finishers"],
+                "dividends": parsed["dividends"],
+                "winner_draw": 14,
+                "winner_early_pos": 7,
+                "top3_avg_draw_pct": 0.615,
+                "top3_avg_early_pct": 0.513,
+                "sectional_synced": True,
+                "fetched_at": "2026-12-20T04:50:00Z",
+            })
+            st.upsert_historical_performance(
+                {"meeting_date": "2026-12-20", "venue": "ST", "race_no": 1, "surface": "Turf", "rail_config": "C+3", "distance": 1400},
+                ev,
+            )
+            arch = st.get_results_archive_summary()
+            self.assertEqual(arch["total_archived_races"], 1)
+            self.assertEqual(arch["kpis"]["qin_hits"], 1)
+            bias = st.get_empirical_track_bias_stats("2026-12-20", "ST")
+            self.assertEqual(bias["total_today_finished"], 1)
+            self.assertLess(bias["Turf"]["theta_rail"], 0.0)
+
 
 
 @unittest.skipUnless(HAS_HTTPX, "httpx not installed; HTTP API tests run via live server verification")

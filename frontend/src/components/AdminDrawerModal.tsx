@@ -11,6 +11,7 @@ interface AdminDrawerModalProps {
   onSyncLive: () => Promise<void>;
   onSyncFull: () => Promise<void>;
   onSyncAdvanced?: () => Promise<void>;
+  onSyncLifecycle?: () => Promise<void>;
   onUploadCsv: (file: File) => Promise<void>;
 }
 
@@ -22,6 +23,7 @@ export const AdminDrawerModal: React.FC<AdminDrawerModalProps> = ({
   onSyncLive,
   onSyncFull,
   onSyncAdvanced,
+  onSyncLifecycle,
   onUploadCsv,
 }) => {
   const fileRef = useRef<HTMLInputElement | null>(null);
@@ -122,6 +124,18 @@ export const AdminDrawerModal: React.FC<AdminDrawerModalProps> = ({
             >
               <RefreshCw size={13} className={busy ? 'spin' : ''} />
               <span>{t(lang, '同步進階走位／400m分段（分批寫入 D1）', 'Sync Advanced Running Pos & 400m Sectionals')}</span>
+            </button>
+          )}
+          {onSyncLifecycle && (
+            <button
+              id="sync-lifecycle-btn"
+              type="button"
+              className="btn btn-primary"
+              disabled={busy}
+              onClick={() => run(onSyncLifecycle)}
+            >
+              <RefreshCw size={13} className={busy ? 'spin' : ''} />
+              <span>{t(lang, '同步臨場作實／完場官方賽果', 'Sync T-3m Locks & Official Results')}</span>
             </button>
           )}
 

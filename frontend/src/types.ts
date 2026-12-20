@@ -192,6 +192,12 @@ export interface RaceData {
   track_width_m: number;
   pool_investments?: Record<string, number>;
   odds_last_update?: string | null;
+  race_status?: RaceLifecycleStatus;
+  minutes_to_post?: number | null;
+  pre_race_lock?: PreRaceLock | null;
+  official_result?: OfficialRaceResult | null;
+  result_evaluation?: RaceResultEvaluation | null;
+  restored_from_archive?: boolean;
   weights: {
     alpha: number;
     gamma: number;
@@ -476,6 +482,7 @@ export interface MeetingResponse {
     }
   >;
   races: RaceData[];
+  empirical_bias?: EmpiricalBiasSummary | null;
   meta?: {
     state_version: number;
     last_synced_at: string;
@@ -484,6 +491,188 @@ export interface MeetingResponse {
     custom_overlays_count: number;
     betfair_mode: string;
   };
+}
+
+export type RaceLifecycleStatus = 'UPCOMING' | 'LOCKING_SOON' | 'LOCKED_PRE_RACE' | 'FINISHED';
+
+export interface LockedLegPick {
+  horse_no: number;
+  horse_name: string;
+  horse_name_zh: string;
+  odds: number;
+  p_final: number;
+  draw?: number;
+}
+
+export interface PreRaceLock {
+  meeting_date: string;
+  venue: string;
+  race_no: number;
+  post_time_hkt: string;
+  locked_at: string;
+  minutes_before_post: number | null;
+  lock_source: string;
+  banker_no: number | null;
+  banker_name_zh: string;
+  banker_odds: number | null;
+  banker_p_final: number | null;
+  legs: LockedLegPick[];
+  final_odds: {
+    win: Record<string, number>;
+    pla: Record<string, number>;
+    qin?: Record<string, number>;
+    qpl?: Record<string, number>;
+    fct?: Record<string, number>;
+  };
+  alpha_used: number | null;
+}
+
+export interface OfficialFinisher {
+  pos: number | null;
+  pos_label: string;
+  horse_no: number;
+  horse_name_zh: string;
+  brand_code: string;
+  jockey_zh: string;
+  trainer_zh: string;
+  wt: number | null;
+  horse_weight: number | null;
+  draw: number | null;
+  margin: string;
+  running_pos: string;
+  running_pos_nums: number[];
+  finish_time: string;
+  win_odds: number | null;
+}
+
+export interface DividendEntry {
+  comb: string;
+  nums: number[];
+  dividend: number;
+}
+
+export interface OfficialRaceResult {
+  meeting_date: string;
+  venue: string;
+  race_no: number;
+  race_name_zh: string;
+  surface: string;
+  rail_config: string;
+  distance: number;
+  going_zh: string;
+  race_class_zh: string;
+  field_size: number;
+  top4: number[];
+  finishers: OfficialFinisher[];
+  dividends: Record<string, DividendEntry[]>;
+  winner_draw: number | null;
+  winner_early_pos: number | null;
+  top3_avg_draw_pct: number | null;
+  top3_avg_early_pct: number | null;
+  sectional_synced: boolean;
+  fetched_at: string;
+}
+
+export interface RaceResultEvaluation {
+  has_pre_race_lock: boolean;
+  banker_no: number | null;
+  legs: number[];
+  top4: number[];
+  winner_no: number | null;
+  winner_win_div: number | null;
+  banker_won: boolean;
+  banker_placed: boolean;
+  qin_1b4l_hit: boolean;
+  qin_1b4l_return: number;
+  qpl_1b4l_hits: number;
+  qpl_1b4l_return: number;
+  tri_1b4l_hit: boolean;
+  tri_1b4l_return: number;
+  model_logloss: number | null;
+  pub_logloss: number | null;
+  final_logloss: number | null;
+  final_brier: number | null;
+  pub_brier: number | null;
+}
+
+export interface SurfaceEmpiricalBias {
+  today_n: number;
+  hist_n: number;
+  raw_today_rail: number;
+  raw_today_pace: number;
+  raw_hist_rail: number;
+  raw_hist_pace: number;
+  theta_rail: number;
+  theta_pace: number;
+  note_zh: string;
+  note_en: string;
+}
+
+export interface EmpiricalBiasSummary {
+  Turf: SurfaceEmpiricalBias;
+  AWT: SurfaceEmpiricalBias;
+  total_today_finished: number;
+  total_hist_archived: number;
+}
+
+export interface ResultsArchiveResponse {
+  total_archived_races: number;
+  total_meetings: number;
+  pre_race_locked_races: number;
+  kpis: {
+    banker_win_pct: number;
+    banker_place_pct: number;
+    qin_hits: number;
+    qin_stake_hkd: number;
+    qin_return_hkd: number;
+    qin_roi_pct: number;
+    qpl_hits: number;
+    qpl_stake_hkd: number;
+    qpl_return_hkd: number;
+    qpl_roi_pct: number;
+    tri_hits: number;
+    tri_stake_hkd: number;
+    tri_return_hkd: number;
+    tri_roi_pct: number;
+    final_logloss: number | null;
+    pub_logloss: number | null;
+    final_brier: number | null;
+    pub_brier: number | null;
+  };
+  races: Array<{
+    meeting_date: string;
+    venue: string;
+    race_no: number;
+    race_name_zh: string;
+    surface: string;
+    rail_config: string;
+    distance: number;
+    sectional_synced: boolean;
+    has_pre_race_lock: boolean;
+    locked_at: string | null;
+    minutes_before_post: number | null;
+    banker_no: number | null;
+    banker_name_zh: string;
+    banker_odds: number | null;
+    legs: number[];
+    top4: number[];
+    winner_no: number | null;
+    winner_draw: number | null;
+    banker_won: boolean;
+    banker_placed: boolean;
+    qin_1b4l_hit: boolean;
+    qin_1b4l_return: number;
+    qpl_1b4l_hits: number;
+    qpl_1b4l_return: number;
+    tri_1b4l_hit: boolean;
+    tri_1b4l_return: number;
+    win_div: number | null;
+    qin_div: number | null;
+    tri_div: number | null;
+    qtt_div: number | null;
+    final_logloss: number | null;
+    pub_logloss: number | null;
+  }>;
 }
 
 export interface BacktestResponse {
