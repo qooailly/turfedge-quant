@@ -226,11 +226,14 @@ export function parseLocalResultsHtml(html: string): {
       const cells = [...rw.matchAll(/<td[^>]*>([\s\S]*?)<\/td>/gi)].map((x) => stripTags(x[1]));
       if (cells.length === 3) {
         const mapped = mapPoolCode(cells[0]);
-        if (mapped) currentPool = mapped;
-        else continue;
+        if (!mapped) {
+          currentPool = null;
+          continue;
+        }
+        currentPool = mapped;
         const comb = cells[1].replace(/\s+/g, "");
         const div = parseNumSafe(cells[2]);
-        if (currentPool && comb && div !== null && div > 0) {
+        if (currentPool && comb && !comb.includes("/") && div !== null && div > 0) {
           const nums = (comb.match(/\d+/g) ?? []).map((n) => parseInt(n, 10));
           if (nums.length > 0) {
             if (!dividends[currentPool]) dividends[currentPool] = [];
@@ -240,7 +243,7 @@ export function parseLocalResultsHtml(html: string): {
       } else if (cells.length === 2 && currentPool) {
         const comb = cells[0].replace(/\s+/g, "");
         const div = parseNumSafe(cells[1]);
-        if (comb && div !== null && div > 0) {
+        if (comb && !comb.includes("/") && div !== null && div > 0) {
           const nums = (comb.match(/\d+/g) ?? []).map((n) => parseInt(n, 10));
           if (nums.length > 0) {
             if (!dividends[currentPool]) dividends[currentPool] = [];

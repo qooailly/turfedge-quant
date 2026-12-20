@@ -168,6 +168,7 @@ def parse_local_results_html(html: str) -> Dict[str, Any]:
             if len(cells) == 3:
                 mapped = _map_pool_code(cells[0])
                 if not mapped:
+                    current_pool = None
                     continue
                 current_pool = mapped
                 comb = re.sub(r"\s+", "", cells[1])
@@ -177,7 +178,7 @@ def parse_local_results_html(html: str) -> Dict[str, Any]:
                 div = _parse_num(cells[1])
             else:
                 continue
-            if current_pool and comb and div is not None and div > 0:
+            if current_pool and comb and "/" not in comb and div is not None and div > 0:
                 nums = [int(n) for n in re.findall(r"\d+", comb)]
                 if nums:
                     dividends.setdefault(current_pool, []).append({

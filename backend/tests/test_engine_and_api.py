@@ -349,6 +349,28 @@ class TestQuantEngineAndAPI(unittest.TestCase):
             self.assertEqual(bias["total_today_finished"], 1)
             self.assertLess(bias["Turf"]["theta_rail"], 0.0)
 
+    def test_dividend_parser_skips_double_rows_after_qtt(self) -> None:
+        html = """
+        <table>
+          <tr><td>名次</td><td>馬號</td><td>馬名</td><td>騎師</td><td>練馬師</td><td>實際負磅</td><td>宣稱負磅</td><td>檔位</td><td>頭馬距離</td><td>沿途走位</td><td>完成時間</td><td>獨贏賠率</td></tr>
+          <tr><td>1</td><td>14</td><td>飛來霸</td><td>艾兆禮</td><td>賀賢</td><td>124</td><td>1100</td><td>4</td><td>---</td><td>1 1</td><td>0:56.80</td><td>7.2</td></tr>
+          <tr><td>2</td><td>4</td><td>常嚐發財</td><td>何澤堯</td><td>巫偉傑</td><td>129</td><td>1100</td><td>14</td><td>1</td><td>2 2</td><td>0:56.95</td><td>8.9</td></tr>
+          <tr><td>3</td><td>8</td><td>出類拔萃</td><td>紀仁安</td><td>葉楚航</td><td>127</td><td>1100</td><td>9</td><td>2</td><td>3 3</td><td>0:57.10</td><td>24.0</td></tr>
+          <tr><td>4</td><td>5</td><td>星河龍駒</td><td>蔡明紹</td><td>蘇偉賢</td><td>126</td><td>1100</td><td>8</td><td>3</td><td>4 4</td><td>0:57.25</td><td>25.0</td></tr>
+        </table>
+        <table>
+          <tr><th>派彩</th><th>勝出組合</th><th>派彩 (HK$)</th></tr>
+          <tr><td>獨贏</td><td>14</td><td>72.50</td></tr>
+          <tr><td>四重彩</td><td>14,4,8,5</td><td>64,000.00</td></tr>
+          <tr><td>孖寶</td><td>10/14</td><td>1,234.50</td></tr>
+          <tr><td>10/4</td><td>227.50</td></tr>
+        </table>
+        """
+        parsed = parse_local_results_html(html)
+        self.assertEqual(parsed["dividends"]["WIN"], [{"comb": "14", "nums": [14], "dividend": 72.5}])
+        self.assertEqual(parsed["dividends"]["QTT"], [{"comb": "14,4,8,5", "nums": [14, 4, 8, 5], "dividend": 64000.0}])
+        self.assertNotIn("DBL", parsed["dividends"])
+
 
 
 @unittest.skipUnless(HAS_HTTPX, "httpx not installed; HTTP API tests run via live server verification")
