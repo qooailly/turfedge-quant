@@ -12,6 +12,7 @@ interface HeaderBarProps {
   theme: Theme;
   onSetTheme: (theme: Theme) => void;
   sseConnected: boolean;
+  liveOddsTime?: string | null;
   adminUnlocked: boolean;
   hasCustomParams: boolean;
   onOpenSettings: () => void;
@@ -29,6 +30,7 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
   theme,
   onSetTheme,
   sseConnected,
+  liveOddsTime,
   adminUnlocked,
   hasCustomParams,
   onOpenSettings,
@@ -91,14 +93,16 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
               className="live-indicator"
               title={
                 isLive
-                  ? t(lang, 'HKJC 實盤連線狀態', 'HKJC Live Connection')
+                  ? t(lang, '每 10 秒自動刷新當前場次 HKJC 即時賠率（無人開頁每 1 分鐘巡檢）', 'Auto-refreshes active race HKJC odds every 10s (1m cron)')
                   : t(lang, '離線模擬模式', 'Simulated Mode')
               }
             >
-              <span className={`live-dot ${sseConnected && isLive ? 'connected' : ''}`} />
-              <span>
+              <span className={`live-dot ${(sseConnected || Boolean(liveOddsTime)) && isLive ? 'connected' : ''}`} />
+              <span className="mono">
                 {!isLive
                   ? t(lang, '模擬', 'SIM')
+                  : liveOddsTime
+                  ? `${t(lang, '10s', '10s')} ${liveOddsTime}`
                   : sseConnected
                   ? t(lang, '即時', 'LIVE')
                   : t(lang, '連線', 'SYNC')}

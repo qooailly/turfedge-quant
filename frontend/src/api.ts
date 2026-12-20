@@ -57,6 +57,42 @@ export async function fetchMeeting(params: MeetingQueryParams): Promise<MeetingF
   return { data, etag, status: res.status, cacheHeader };
 }
 
+export interface RaceLiveOddsResult {
+  ok: boolean;
+  race_no: number;
+  frozen: boolean;
+  needs_full_refresh: boolean;
+  cache_hit?: boolean;
+  race_status?: string;
+  minutes_to_post?: number | null;
+  odds_updated_at: string;
+  hkjc_last_update?: string | null;
+  race?: MeetingResponse['races'][number];
+}
+
+export async function fetchRaceLiveOdds(
+  raceNo: number,
+  params: MeetingQueryParams,
+): Promise<RaceLiveOddsResult> {
+  const qs = new URLSearchParams({
+    mode: params.mode,
+    bankroll: String(params.bankroll),
+    daily_cap: String(params.daily_cap),
+    kelly: String(params.kelly),
+    rebate: String(params.rebate),
+    min_ev: String(params.min_ev),
+    turf_rail: String(params.turf_rail),
+    turf_pace: String(params.turf_pace),
+    awt_rail: String(params.awt_rail),
+    awt_pace: String(params.awt_pace),
+  });
+  const res = await fetch(`/api/race/${raceNo}/odds?${qs.toString()}`);
+  if (!res.ok) {
+    throw new Error(`HTTP ${res.status}: Failed to refresh race ${raceNo} odds`);
+  }
+  return res.json();
+}
+
 export async function fetchBacktest(): Promise<BacktestResponse> {
   const res = await fetch('/api/backtest');
   if (!res.ok) throw new Error(`HTTP ${res.status}`);

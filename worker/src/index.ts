@@ -17,7 +17,7 @@ import {
   upsertOverlays,
 } from "./d1Storage";
 import { attachAdvancedProfiles, syncAdvancedBatch } from "./hkjcAdvanced";
-import { buildFallbackMeeting, fetchLiveHkjcMeeting, refreshMeetingOddsOnly } from "./hkjcLive";
+import { buildFallbackMeeting, fetchLiveHkjcMeeting, fetchRaceOddsGql, refreshMeetingOddsOnly } from "./hkjcLive";
 import { applyFrozenOddsToRace, computeMinutesToPost, runLifecycleTick } from "./hkjcResults";
 import { buildBacktestSummary, evaluateMeeting } from "./quantEngine";
 import { Env, MeetingConfig, RawMeeting } from "./types";
@@ -31,6 +31,9 @@ const RAW_MEETING_CACHE_URL = "https://turfedge-internal.cache/raw-meeting-v4";
 const LIFECYCLE_THROTTLE_URL = "https://turfedge-internal.cache/lifecycle-throttle-v4";
 const BACKTEST_CACHE_KEY = "https://turfedge-internal.cache/backtest-v1";
 const MEETING_CACHE_TTL_S = 60;
+const RACE_ODDS_TTL_S = 9;
+const SNAP_THROTTLE_TTL_S = 55;
+const LIFECYCLE_THROTTLE_S = 30;
 
 async function sha256Hex(text: string): Promise<string> {
   const bytes = new TextEncoder().encode(text);
@@ -323,7 +326,7 @@ export default {
             ctx.waitUntil(
               cache.put(
                 tReq,
-                new Response("1", { headers: { "Cache-Control": "public, max-age=45" } }),
+                new Response("1", { headers: { "Cache-Control": `public, max-age=${LIFECYCLE_THROTTLE_S}` } }),
               ),
             );
             ctx.waitUntil(
@@ -375,6 +378,201 @@ export default {
             ...headers,
           },
         });
+      }
+
+      // Ultra-light 10s live single-race odds endpoint (1 HKJC GraphQL call, max-age=9s edge cache)
+      const liveOddsMatch = path.match(/^\/api\/race\/(\d+)\/odds$/);
+      if (method === "GET" && liveOddsMatch) {
+        const raceNo = parseInt(liveOddsMatch[1], 10);
+        const config = parseConfig(url);
+        const { meeting } = await getOrFetchRawMeeting(env, ctx, false);
+        const targetRaw = meeting.races.find((r) => r.race_no === raceNo);
+        if (!targetRaw) return jsonResponse({ detail: `Race ${raceNo} not found` }, 404);
+
+        const [overlays, advMap, locksMap, resultsMap, empBias] = await Promise.all([
+          getOverlays(env.DB),
+          getAdvancedProfiles(env.DB),
+          getPreRaceLocksForMeeting(env.DB, meeting.meeting_date, meeting.venue),
+          getOfficialResultsForMeeting(env.DB, meeting.meeting_date, meeting.venue),
+          getEmpiricalTrackBiasStats(env.DB, meeting.meeting_date, meeting.venue),
+        ]);
+
+        const lock = locksMap[raceNo] ?? null;
+        const res = resultsMap[raceNo] ?? null;
+        const nowMs = Date.now();
+        const mtp = computeMinutesToPost(meeting.meeting_date, targetRaw.post_time_hkt, nowMs);
+
+        // Do not hit HKJC for finished or pre-race locked races
+        if (res || lock) {
+          return jsonResponse(
+            {
+              ok: true,
+              race_no: raceNo,
+              frozen: true,
+              needs_full_refresh: true,
+              race_status: res ? "FINISHED" : "LOCKED_PRE_RACE",
+              minutes_to_post: mtp,
+              odds_updated_at: new Date(nowMs).toISOString(),
+            },
+            200,
+            { "Cache-Control": "public, max-age=5" },
+          );
+        }
+
+        if (meeting.data_mode !== "HKJC_LIVE") {
+          return jsonResponse(
+            {
+              ok: true,
+              race_no: raceNo,
+              frozen: true,
+              needs_full_refresh: false,
+              race_status: "UPCOMING",
+              minutes_to_post: mtp,
+              odds_updated_at: new Date(nowMs).toISOString(),
+            },
+            200,
+            { "Cache-Control": "public, max-age=15" },
+          );
+        }
+
+        const cache = caches.default;
+        const odCacheReq = new Request(
+          `https://turfedge-internal.cache/race-odds-v1/${meeting.meeting_date}/${meeting.venue}/${raceNo}`,
+        );
+        let oddsData: {
+          win: Record<number, number>;
+          pla: Record<number, number>;
+          qin: Record<string, number>;
+          qpl: Record<string, number>;
+          fct: Record<string, number>;
+          lastUpdate: string | null;
+          fetchedAt: string;
+        } | null = null;
+        let cacheHit = false;
+
+        const cachedOdds = await cache.match(odCacheReq);
+        if (cachedOdds) {
+          oddsData = await cachedOdds.json();
+          cacheHit = true;
+        } else {
+          const fresh = await fetchRaceOddsGql(meeting.meeting_date, meeting.venue, raceNo);
+          oddsData = { ...fresh, fetchedAt: new Date(nowMs).toISOString() };
+          ctx.waitUntil(
+            cache.put(
+              odCacheReq,
+              new Response(JSON.stringify(oddsData), {
+                headers: {
+                  "Content-Type": "application/json",
+                  "Cache-Control": `public, max-age=${RACE_ODDS_TTL_S}`,
+                },
+              }),
+            ),
+          );
+        }
+
+        // Apply fresh single-race odds onto a shallow-cloned meeting containing just this race
+        const clonedRace = {
+          ...targetRaw,
+          minutes_to_post: mtp,
+          race_status: (mtp !== null && mtp <= 5.5 && mtp >= -4 ? "LOCKING_SOON" : "UPCOMING") as
+            | "LOCKING_SOON"
+            | "UPCOMING",
+          runners: targetRaw.runners.map((r) => ({ ...r })),
+        };
+        if (oddsData && Object.keys(oddsData.win).length > 0) {
+          for (const r of clonedRace.runners) {
+            if (oddsData.win[r.horse_no] !== undefined) r.tote_odds = oddsData.win[r.horse_no];
+            if (oddsData.pla[r.horse_no] !== undefined) r.place_odds = oddsData.pla[r.horse_no];
+          }
+          if (Object.keys(oddsData.qin).length > 0) clonedRace.real_qin_odds = oddsData.qin;
+          if (Object.keys(oddsData.qpl).length > 0) clonedRace.real_qpl_odds = oddsData.qpl;
+          if (Object.keys(oddsData.fct).length > 0) clonedRace.real_fct_odds = oddsData.fct;
+          if (oddsData.lastUpdate) clonedRace.odds_last_update = oddsData.lastUpdate;
+        }
+
+        // Throttle D1 snapshot persistence to ~1x/minute per race so sparklines stay clean
+        if (!cacheHit && oddsData && Object.keys(oddsData.win).length > 0) {
+          const snapThrottleReq = new Request(
+            `https://turfedge-internal.cache/snap-throttle-v1/${meeting.meeting_date}/${raceNo}`,
+          );
+          const snapHit = await cache.match(snapThrottleReq);
+          if (!snapHit) {
+            ctx.waitUntil(
+              cache.put(
+                snapThrottleReq,
+                new Response("1", { headers: { "Cache-Control": `public, max-age=${SNAP_THROTTLE_TTL_S}` } }),
+              ),
+            );
+            ctx.waitUntil(
+              recordOddsSnapshotsBatch(
+                env.DB,
+                meeting.meeting_date,
+                formatHktNow(),
+                clonedRace.runners.map((u) => ({
+                  race_no: raceNo,
+                  horse_no: u.horse_no,
+                  hk_odds: u.tote_odds,
+                  pla_odds: u.place_odds,
+                  aus_odds: u.aus_odds,
+                })),
+              ).catch((e) => console.log(JSON.stringify({ event: "race_snap_error", error: String(e) }))),
+            );
+          }
+        }
+
+        // Trigger lifecycle check in T-5m~T-3m or post-race window (throttled 30s)
+        if (mtp !== null && mtp <= 5.5) {
+          const tReq = new Request(LIFECYCLE_THROTTLE_URL);
+          const tHit = await cache.match(tReq);
+          if (!tHit) {
+            ctx.waitUntil(
+              cache.put(
+                tReq,
+                new Response("1", { headers: { "Cache-Control": `public, max-age=${LIFECYCLE_THROTTLE_S}` } }),
+              ),
+            );
+            ctx.waitUntil(
+              runLifecycleTick(env.DB, meeting, nowMs).catch((e) =>
+                console.log(JSON.stringify({ event: "race_bg_lifecycle_error", error: String(e) })),
+              ),
+            );
+          }
+        }
+
+        const singleMeeting: RawMeeting = { ...meeting, races: [clonedRace] };
+        attachAdvancedProfiles(singleMeeting, advMap);
+        try {
+          const snapHist = await getRaceSnapshots(env.DB, meeting.meeting_date, raceNo);
+          for (const r of singleMeeting.races[0].runners) {
+            const hist = snapHist[r.horse_no];
+            if (hist && hist.length > 0) {
+              r.snapshots = hist;
+              r.open_odds = hist[0].hk_odds;
+              r.t30_odds = hist[0].hk_odds;
+            }
+          }
+        } catch {
+          // non-fatal
+        }
+
+        const evaluatedSingle = evaluateMeeting(singleMeeting, config, overlays, empBias);
+        const evalRace = evaluatedSingle.races[0];
+        return jsonResponse(
+          {
+            ok: true,
+            race_no: raceNo,
+            frozen: false,
+            needs_full_refresh: false,
+            cache_hit: cacheHit,
+            race_status: clonedRace.race_status,
+            minutes_to_post: mtp,
+            odds_updated_at: oddsData?.fetchedAt ?? new Date(nowMs).toISOString(),
+            hkjc_last_update: oddsData?.lastUpdate ?? null,
+            race: evalRace,
+          },
+          200,
+          { "Cache-Control": `public, max-age=5, must-revalidate` },
+        );
       }
 
       if (method === "GET" && path === "/api/results-archive") {

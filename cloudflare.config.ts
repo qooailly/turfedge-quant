@@ -28,6 +28,6 @@ export default {
     },
   ],
   triggers: {
-    crons: ["*/2 * * * *"],
+    crons: ["*/1 * * * *"],
   },
 };

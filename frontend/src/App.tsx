@@ -3,6 +3,7 @@ import { Loader2 } from 'lucide-react';
 import {
   fetchLedger,
   fetchMeeting,
+  fetchRaceLiveOdds,
   postAdminSyncAdvanced,
   postAdminSyncFull,
   postAdminSyncLifecycle,
@@ -72,6 +73,7 @@ export const App: React.FC = () => {
   const [raceSubTab, setRaceSubTab] = useState<RaceSubTab>('overview');
 
   const [sseConnected, setSseConnected] = useState(false);
+  const [liveOddsTime, setLiveOddsTime] = useState<string | null>(null);
   const [adminToken, setAdminToken] = useState<string>(() => localStorage.getItem('turfedge_admin_token') || '');
   const [adminOpen, setAdminOpen] = useState(false);
   const [syncing, setSyncing] = useState(false);
@@ -155,24 +157,68 @@ export const App: React.FC = () => {
     };
   }, [loadMeeting]);
 
-  // Smart race-day auto-refresh (30s near post/results window, 90s otherwise)
+  // 10-second live single-race HKJC odds polling (visible tab, non-frozen race)
+  useEffect(() => {
+    if (!meeting || meeting.data_mode !== 'HKJC_LIVE' || section !== 'race') return;
+    const cur = meeting.races.find((r) => r.race_no === selectedRaceNo);
+    if (!cur || cur.race_status === 'FINISHED' || cur.race_status === 'LOCKED_PRE_RACE') return;
+
+    let cancelled = false;
+    const fmtHktTime = (iso: string) => {
+      const dt = new Date(iso);
+      if (!Number.isFinite(dt.getTime())) return '';
+      const hkt = new Date(dt.getTime() + 8 * 3600 * 1000);
+      return `${String(hkt.getUTCHours()).padStart(2, '0')}:${String(hkt.getUTCMinutes()).padStart(2, '0')}:${String(hkt.getUTCSeconds()).padStart(2, '0')}`;
+    };
+
+    const tickOdds = async () => {
+      if (cancelled || document.visibilityState !== 'visible') return;
+      try {
+        const res = await fetchRaceLiveOdds(selectedRaceNo, paramsRef.current);
+        if (cancelled) return;
+        if (res.needs_full_refresh) {
+          loadMeeting(paramsRef.current);
+          return;
+        }
+        if (res.race && !res.frozen) {
+          setMeeting((prev) => {
+            if (!prev) return prev;
+            return {
+              ...prev,
+              races: prev.races.map((r) => (r.race_no === res.race_no ? (res.race as typeof r) : r)),
+            };
+          });
+          setLiveOddsTime(fmtHktTime(res.odds_updated_at));
+        }
+      } catch {
+        // silent retry on next 10s tick
+      }
+    };
+
+    const timer = window.setInterval(tickOdds, 10_000);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, [
+    meeting?.data_mode,
+    meeting?.meeting_date,
+    meeting?.races.find((r) => r.race_no === selectedRaceNo)?.race_status,
+    section,
+    selectedRaceNo,
+    loadMeeting,
+  ]);
+
+  // Background full-card refresh every 60s for other races' lifecycle status
   useEffect(() => {
     if (!meeting || meeting.data_mode !== 'HKJC_LIVE') return;
-    const nearAction = meeting.races.some(
-      (r) =>
-        r.race_status === 'LOCKING_SOON' ||
-        (r.minutes_to_post !== null &&
-          r.minutes_to_post !== undefined &&
-          r.minutes_to_post <= 6 &&
-          r.minutes_to_post >= -15 &&
-          r.race_status !== 'FINISHED'),
-    );
-    const intervalMs = nearAction ? 30_000 : 90_000;
     const timer = window.setInterval(() => {
-      loadMeeting(paramsRef.current);
-    }, intervalMs);
+      if (document.visibilityState === 'visible') {
+        loadMeeting(paramsRef.current);
+      }
+    }, 60_000);
     return () => window.clearInterval(timer);
-  }, [meeting, loadMeeting]);
+  }, [meeting?.data_mode, loadMeeting]);
 
   const handleParamsChange = (patch: Partial<MeetingQueryParams>) => {
     setParams((prev) => ({ ...prev, ...patch }));
@@ -365,6 +411,7 @@ export const App: React.FC = () => {
         theme={theme}
         onSetTheme={setTheme}
         sseConnected={sseConnected}
+        liveOddsTime={liveOddsTime}
         adminUnlocked={Boolean(adminToken.trim())}
         hasCustomParams={hasCustomParams}
         onOpenSettings={() => setAdminOpen(true)}
