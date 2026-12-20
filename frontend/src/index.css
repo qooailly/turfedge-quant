@@ -767,6 +767,15 @@ html[data-theme='light'] .btn-primary {
   border-color: var(--accent-amber);
 }
 
+.pick-card.dark-horse {
+  border-color: var(--accent-emerald-border, rgba(16, 185, 129, 0.42));
+  background: linear-gradient(180deg, rgba(16, 185, 129, 0.09) 0%, var(--bg-surface) 70%);
+}
+
+.pick-card.dark-horse:hover {
+  border-color: var(--accent-emerald);
+}
+
 .pick-card.selected {
   box-shadow: inset 0 0 0 1px var(--accent-sky);
 }

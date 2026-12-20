@@ -199,6 +199,7 @@ export const RaceOverview: React.FC<RaceOverviewProps> = ({
   const [sortKey, setSortKey] = useState<SortKey>('p_final');
   const [sortDir, setSortDir] = useState<'asc' | 'desc'>('desc');
   const [tableDensity, setTableDensity] = useState<TableDensity>('compact');
+  const [picksView, setPicksView] = useState<'blend' | 'value'>('blend');
   const [showQuantDetails, setShowQuantDetails] = useState<boolean>(false);
   const [showFinishersTable, setShowFinishersTable] = useState<boolean>(false);
 
@@ -206,25 +207,49 @@ export const RaceOverview: React.FC<RaceOverviewProps> = ({
   const offRes = race.official_result;
   const resEv = race.result_evaluation;
 
-  // Derive the calm 1 Banker + 4 Legs strip (immutable lock takes strict priority)
+  // Derive the calm 1 Banker + 4 Legs strip (immutable lock takes strict priority;
+  // never force a faded favorite into the Banker slot when no value_anchor exists)
   const heroPicks = useMemo(() => {
     const byNo = new Map(race.runners.map((r) => [r.horse_no, r]));
     if (lock && lock.banker_no !== null) {
       const b = byNo.get(lock.banker_no);
       const ls = lock.legs.map((l) => byNo.get(l.horse_no)).filter((x): x is Runner => Boolean(x));
-      if (b) return { isLocked: true, banker: b, legs: ls.slice(0, 4) };
+      if (b) return { isLocked: true, noSteadyBanker: false, banker: b, legs: ls.slice(0, 4) };
     }
     const sorted = [...race.runners].sort((a, b) => b.p_final - a.p_final);
-    const banker = race.strategy.value_anchor
-      ? byNo.get(race.strategy.value_anchor.horse_no) ?? sorted[0]
-      : sorted[0];
-    if (!banker) return { isLocked: false, banker: null, legs: [] as Runner[] };
+    if (race.strategy.value_anchor) {
+      const banker = byNo.get(race.strategy.value_anchor.horse_no) ?? sorted[0];
+      if (!banker) return { isLocked: false, noSteadyBanker: false, banker: null, legs: [] as Runner[] };
+      const legs = sorted.filter((r) => r.horse_no !== banker.horse_no).slice(0, 4);
+      return { isLocked: false, noSteadyBanker: false, banker, legs };
+    }
+    if (race.strategy.fade_favorite) {
+      return { isLocked: false, noSteadyBanker: true, banker: null, legs: sorted.slice(0, 5) };
+    }
+    const banker = sorted[0];
+    if (!banker) return { isLocked: false, noSteadyBanker: false, banker: null, legs: [] as Runner[] };
     const legs = sorted.filter((r) => r.horse_no !== banker.horse_no).slice(0, 4);
-    return { isLocked: false, banker, legs };
-  }, [race.runners, race.strategy.value_anchor, lock]);
+    return { isLocked: false, noSteadyBanker: false, banker, legs };
+  }, [race.runners, race.strategy.value_anchor, race.strategy.fade_favorite, lock]);
+
+  // Pure Model Value / Dark-Horse picks: rank viable runners by Model-Only EV (p_model * tote_odds)
+  const darkHorsePicks = useMemo(() => {
+    const modelEv = (r: Runner) => r.p_model * Math.max(r.tote_odds || 0, 1);
+    const viable = race.runners.filter((r) => r.p_model >= 0.055 && r.tote_odds > 0 && r.tote_odds <= 45);
+    const pool = viable.length >= 5 ? viable : race.runners;
+    return [...pool]
+      .sort((a, b) => {
+        const diff = modelEv(b) - modelEv(a);
+        if (Math.abs(diff) > 1e-4) return diff;
+        return b.p_model - a.p_model;
+      })
+      .slice(0, 5);
+  }, [race.runners]);
+
+  const darkHorseNoSet = useMemo(() => new Set(darkHorsePicks.map((r) => r.horse_no)), [darkHorsePicks]);
 
   const [selectedHorseNo, setSelectedHorseNo] = useState<number>(() => {
-    return heroPicks.banker?.horse_no ?? race.runners[0]?.horse_no ?? 1;
+    return heroPicks.banker?.horse_no ?? heroPicks.legs[0]?.horse_no ?? race.runners[0]?.horse_no ?? 1;
   });
 
   const sortedRunners = useMemo(() => {
@@ -574,56 +599,118 @@ export const RaceOverview: React.FC<RaceOverviewProps> = ({
         );
       })()}
 
-      {/* 2. Hero 5-Card Strip: 1 Banker + 4 Legs */}
-      {heroPicks.banker && (
+      {/* 2. Hero 5-Card Strip: Dual View (融合版 vs 值博黑馬) */}
+      {(heroPicks.banker || heroPicks.legs.length > 0 || darkHorsePicks.length > 0) && (
         <section className="picks-section" aria-label="Banker and 4 Legs">
-          <div className="picks-section-head">
-            <span className="picks-section-title">
-              {heroPicks.isLocked ? (
+          <div className="picks-section-head" style={{ flexWrap: 'wrap', gap: 8 }}>
+            <span className="picks-section-title" style={{ flexWrap: 'wrap' }}>
+              {picksView === 'value' ? (
+                <TrendingUp size={12} className="text-emerald" />
+              ) : heroPicks.isLocked ? (
                 <Lock size={12} className="text-amber" />
+              ) : heroPicks.noSteadyBanker ? (
+                <AlertTriangle size={12} className="text-coral" />
               ) : (
                 <ShieldCheck size={12} className="text-sky" />
               )}
               <span>
-                {heroPicks.isLocked && lock
+                {picksView === 'value'
+                  ? t(
+                      lang,
+                      `R${race.race_no} 值博黑馬版（按純模型 EV 排序 · 未經多季迴歸校準）`,
+                      `R${race.race_no} Value / Dark-Horse (Model-Only EV · Uncalibrated Reference)`,
+                    )
+                  : heroPicks.isLocked && lock
                   ? t(
                       lang,
                       `R${race.race_no} 臨場作實膽腳（T-${lock.minutes_before_post?.toFixed(1) ?? '3-5'}m · ${fmtLockedTime(lock.locked_at)}）`,
                       `R${race.race_no} Locked Picks (T-${lock.minutes_before_post?.toFixed(1) ?? '3-5'}m · ${fmtLockedTime(lock.locked_at)})`,
                     )
+                  : heroPicks.noSteadyBanker
+                  ? t(
+                      lang,
+                      `R${race.race_no} 無穩膽（建議飛大熱 · 以下為融合前 5 候選）`,
+                      `R${race.race_no} No Steady Banker (Fade Fav · Top 5 Blended Candidates)`,
+                    )
                   : t(lang, `R${race.race_no} 膽馬 ＋ 4 隻配腳（連贏 / 二重彩 / 單T / 四重彩）`, `R${race.race_no} Banker + 4 Legs`)}
               </span>
             </span>
-            <span className="mono" style={{ fontSize: 11, color: 'var(--text-muted)' }}>
-              {t(lang, '模型 α', 'Model α')} {(w.alpha * 100).toFixed(0)}% · {t(lang, '彩池 γ', 'Pool γ')} {(w.gamma * 100).toFixed(0)}%
-              {race.pool_investments && (race.pool_investments.WIN || race.pool_investments.QIN)
-                ? ` · ${t(lang, '彩池', 'Pool')} ${fmtHkd((race.pool_investments.WIN || 0) + (race.pool_investments.PLA || 0) + (race.pool_investments.QIN || 0) + (race.pool_investments.FCT || 0))}`
-                : ''}
-            </span>
+
+            <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+              <div className="density-toggle" role="group" aria-label="Picks View">
+                <button
+                  id="picks-view-blend-btn"
+                  type="button"
+                  className={`seg-btn ${picksView === 'blend' ? 'active' : ''}`}
+                  onClick={() => setPicksView('blend')}
+                >
+                  {t(lang, `融合版 α${(w.alpha * 100).toFixed(0)}%`, `Blend α${(w.alpha * 100).toFixed(0)}%`)}
+                </button>
+                <button
+                  id="picks-view-value-btn"
+                  type="button"
+                  className={`seg-btn ${picksView === 'value' ? 'active' : ''}`}
+                  onClick={() => setPicksView('value')}
+                >
+                  {t(lang, '值博黑馬', 'Value / Dark Horse')}
+                </button>
+              </div>
+              <span className="mono" style={{ fontSize: 11, color: 'var(--text-muted)' }}>
+                {picksView === 'value'
+                  ? t(lang, '篩選：模型≥5.5% · 賠率≤45x', 'Filter: Mod≥5.5% · Odds≤45x')
+                  : `${t(lang, '模型 α', 'Model α')} ${(w.alpha * 100).toFixed(0)}% · ${t(lang, '彩池 γ', 'Pool γ')} ${(w.gamma * 100).toFixed(0)}%`}
+                {race.pool_investments && (race.pool_investments.WIN || race.pool_investments.QIN)
+                  ? ` · ${t(lang, '彩池', 'Pool')} ${fmtHkd((race.pool_investments.WIN || 0) + (race.pool_investments.PLA || 0) + (race.pool_investments.QIN || 0) + (race.pool_investments.FCT || 0))}`
+                  : ''}
+              </span>
+            </div>
           </div>
 
           <div className="picks-strip">
-            {[heroPicks.banker, ...heroPicks.legs].map((r, idx) => {
-              const isBanker = idx === 0;
+            {(picksView === 'value'
+              ? darkHorsePicks
+              : heroPicks.banker
+              ? [heroPicks.banker, ...heroPicks.legs]
+              : heroPicks.legs
+            ).map((r, idx) => {
+              const isValueMode = picksView === 'value';
+              const isBanker = !isValueMode && !heroPicks.noSteadyBanker && idx === 0;
+              const isDarkHorseTop = isValueMode && idx === 0;
+              const isFadedCard =
+                !isValueMode &&
+                heroPicks.noSteadyBanker &&
+                r.horse_no === race.strategy.public_favorite?.horse_no;
               const isSel = activeRunner?.horse_no === r.horse_no;
               const finPos = finishPosByNo.get(r.horse_no);
               const finLabel = rankBadgeZh(finPos);
+              const modelEv = r.p_model * Math.max(r.tote_odds || 0, 0);
+              const modelMarketRatio = r.p_model / Math.max(r.p_public, 1e-4);
               return (
                 <button
-                  key={r.horse_no}
+                  key={`${picksView}-${r.horse_no}`}
                   type="button"
-                  className={`pick-card ${isBanker ? 'banker' : ''} ${isSel ? 'selected' : ''}`}
+                  className={`pick-card ${isBanker ? 'banker' : ''} ${isDarkHorseTop ? 'dark-horse' : ''} ${isSel ? 'selected' : ''}`}
                   onClick={() => setSelectedHorseNo(r.horse_no)}
                 >
                   <div className="pick-card-top">
                     <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
-                      <span className={`tag ${isBanker ? 'tag-amber' : 'tag-muted'}`}>
-                        {isBanker
-                          ? heroPicks.isLocked
-                            ? t(lang, '作實膽', 'LOCKED')
-                            : t(lang, '膽', 'BANKER')
-                          : t(lang, `腳 ${idx}`, `L${idx}`)}
-                      </span>
+                      {isValueMode ? (
+                        <span className={`tag ${isDarkHorseTop ? 'tag-emerald' : 'tag-sky'}`}>
+                          {isDarkHorseTop ? t(lang, '黑馬膽', 'VALUE #1') : t(lang, `值博 ${idx + 1}`, `V${idx + 1}`)}
+                        </span>
+                      ) : heroPicks.noSteadyBanker ? (
+                        <span className={`tag ${isFadedCard ? 'tag-coral' : 'tag-muted'}`}>
+                          {isFadedCard ? t(lang, '飛大熱', 'FADED') : t(lang, `候選 ${idx + 1}`, `C${idx + 1}`)}
+                        </span>
+                      ) : (
+                        <span className={`tag ${isBanker ? 'tag-amber' : 'tag-muted'}`}>
+                          {isBanker
+                            ? heroPicks.isLocked
+                              ? t(lang, '作實膽', 'LOCKED')
+                              : t(lang, '膽', 'BANKER')
+                            : t(lang, `腳 ${idx}`, `L${idx}`)}
+                        </span>
+                      )}
                       {finLabel && (
                         <span className={`tag ${finPos === 1 ? 'tag-amber' : 'tag-emerald'}`}>{finLabel}</span>
                       )}
@@ -636,9 +723,13 @@ export const RaceOverview: React.FC<RaceOverviewProps> = ({
                   <div className="pick-card-mid">
                     <span className="pick-num-box">#{r.horse_no}</span>
                     <div className="pick-prob-block">
-                      <div className="pick-prob-main">{fmtPct(r.p_final, 1)}</div>
+                      <div className="pick-prob-main">
+                        {isValueMode ? fmtPct(r.p_model, 1) : fmtPct(r.p_final, 1)}
+                      </div>
                       <div className="pick-prob-sub">
-                        {t(lang, '模型', 'Mod')} {fmtPct(r.p_model, 1)}
+                        {isValueMode
+                          ? `${t(lang, '大眾', 'Mkt')} ${fmtPct(r.p_public, 1)}`
+                          : `${t(lang, '模型', 'Mod')} ${fmtPct(r.p_model, 1)}`}
                       </div>
                     </div>
                   </div>
@@ -651,9 +742,21 @@ export const RaceOverview: React.FC<RaceOverviewProps> = ({
                   </div>
 
                   <div className="pick-card-foot">
-                    <span>
-                      {t(lang, '合理', 'Fair')} <strong>{fmtOdds(r.fair_win_odds)}</strong>
-                    </span>
+                    {isValueMode ? (
+                      <span>
+                        {t(lang, '模EV', 'ModEV')}{' '}
+                        <strong className={modelEv >= 1.1 ? 'text-emerald' : 'text-sky'}>
+                          {modelEv.toFixed(2)}x
+                        </strong>
+                        <span className="text-muted" style={{ marginLeft: 3 }}>
+                          ({modelMarketRatio.toFixed(1)}×)
+                        </span>
+                      </span>
+                    ) : (
+                      <span>
+                        {t(lang, '合理', 'Fair')} <strong>{fmtOdds(r.fair_win_odds)}</strong>
+                      </span>
+                    )}
                     <span>
                       {t(lang, '獨', 'W')} <strong>{fmtOdds(r.tote_odds)}</strong>
                     </span>
@@ -687,7 +790,7 @@ export const RaceOverview: React.FC<RaceOverviewProps> = ({
           >
             {t(lang, '策略摘要', 'Action Call')}
           </span>
-          {heroPicks.banker && (
+          {heroPicks.banker ? (
             <span className="mono">
               <strong>{t(lang, '膽', 'B')} #{heroPicks.banker.horse_no}</strong>
               {heroPicks.legs.length > 0 && (
@@ -697,7 +800,11 @@ export const RaceOverview: React.FC<RaceOverviewProps> = ({
                 </>
               )}
             </span>
-          )}
+          ) : heroPicks.noSteadyBanker ? (
+            <span className="mono text-coral">
+              <strong>{t(lang, '無穩膽', 'No Banker')}</strong>
+            </span>
+          ) : null}
           <span>·</span>
           <span>
             {st.decision_status === 'PASS'
@@ -978,10 +1085,21 @@ export const RaceOverview: React.FC<RaceOverviewProps> = ({
 
                   // At most 1 quiet inline role badge
                   let roleBadge: React.ReactNode = null;
-                  if (isBanker) {
+                  if (picksView === 'value' && darkHorseNoSet.has(r.horse_no)) {
+                    const isDhTop = darkHorsePicks[0]?.horse_no === r.horse_no;
+                    roleBadge = (
+                      <span className={`tag ${isDhTop ? 'tag-emerald' : 'tag-sky'}`}>
+                        {isDhTop ? t(lang, '黑馬膽', 'VALUE #1') : t(lang, '值博', 'VALUE')}
+                      </span>
+                    );
+                  } else if (isBanker) {
                     roleBadge = <span className="tag tag-amber">{t(lang, '膽', 'BANKER')}</span>;
-                  } else if (legIdx >= 0) {
+                  } else if (heroPicks.noSteadyBanker && r.role === 'FADED_FAV') {
+                    roleBadge = <span className="tag tag-coral">{t(lang, '飛大熱', 'FADED')}</span>;
+                  } else if (legIdx >= 0 && !heroPicks.noSteadyBanker) {
                     roleBadge = <span className="tag tag-muted">L{legIdx + 1}</span>;
+                  } else if (heroPicks.noSteadyBanker && legIdx >= 0) {
+                    roleBadge = <span className="tag tag-muted">{t(lang, `候${legIdx + 1}`, `C${legIdx + 1}`)}</span>;
                   } else if (r.role === 'FADED_FAV') {
                     roleBadge = <span className="tag tag-coral">{t(lang, '飛大熱', 'FADED')}</span>;
                   }
