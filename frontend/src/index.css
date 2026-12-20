@@ -2637,6 +2637,42 @@ html[data-theme='light'] .sim-pool-btn.active {
   display: inline-block;
 }
 
+.intraday-form-strip {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px 14px;
+  padding: 6px 10px;
+  margin-bottom: 8px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-surface);
+  border-radius: var(--radius-md);
+  font-size: 11px;
+  color: var(--text-secondary);
+}
+
+.intraday-form-group {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.intraday-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 1px 6px;
+  border-radius: 4px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-canvas);
+  font-size: 10.5px;
+  color: var(--text-primary);
+  white-space: nowrap;
+}
+
 @media (max-width: 1180px) {
   .dividend-grid {
     grid-template-columns: repeat(auto-fill, minmax(120px, 1fr));

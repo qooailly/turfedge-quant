@@ -862,3 +862,363 @@ export async function runLifecycleTick(
     empirical_bias: updatedBias,
   };
 }
+
+export function isStraightTurfRace(venue: string, surface: string, distance: number): boolean {
+  return (venue || "").toUpperCase() === "ST" && (surface || "Turf") === "Turf" && Number(distance) === 1000;
+}
+
+export interface HistBiasRow {
+  meeting_date: string;
+  venue: string;
+  surface: string;
+  distance?: number | null;
+  top3_avg_draw_pct: number | null;
+  top3_avg_early_pct: number | null;
+}
+
+export function computeEmpiricalBiasFromResults(
+  todayResults: OfficialRaceResult[],
+  histRows: HistBiasRow[],
+  meetingDate: string,
+  venue: string,
+  beforeRaceNo?: number,
+): {
+  Turf: {
+    today_n: number;
+    hist_n: number;
+    raw_today_rail: number;
+    raw_today_pace: number;
+    raw_hist_rail: number;
+    raw_hist_pace: number;
+    theta_rail: number;
+    theta_pace: number;
+    note_zh: string;
+    note_en: string;
+  };
+  Turf_Straight: {
+    today_n: number;
+    hist_n: number;
+    raw_today_rail: number;
+    raw_today_pace: number;
+    raw_hist_rail: number;
+    raw_hist_pace: number;
+    theta_rail: number;
+    theta_pace: number;
+    note_zh: string;
+    note_en: string;
+  };
+  AWT: {
+    today_n: number;
+    hist_n: number;
+    raw_today_rail: number;
+    raw_today_pace: number;
+    raw_hist_rail: number;
+    raw_hist_pace: number;
+    theta_rail: number;
+    theta_pace: number;
+    note_zh: string;
+    note_en: string;
+  };
+  total_today_finished: number;
+  total_hist_archived: number;
+} {
+  const clamp = (v: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, v));
+  const filteredToday = todayResults.filter(
+    (r) =>
+      r.meeting_date === meetingDate &&
+      r.venue === venue &&
+      r.top3_avg_draw_pct !== null &&
+      (beforeRaceNo === undefined || r.race_no < beforeRaceNo),
+  );
+  const filteredHist = histRows.filter(
+    (r) => r.meeting_date < meetingDate && r.top3_avg_draw_pct !== null,
+  );
+
+  const calcRaw = (arr: Array<{ top3_avg_draw_pct: number | null; top3_avg_early_pct: number | null }>) => {
+    if (!arr.length) return { rail: 0, pace: 0 };
+    const drawMean = arr.reduce((s, r) => s + Number(r.top3_avg_draw_pct ?? 0.5), 0) / arr.length;
+    const earlyArr = arr.filter((r) => r.top3_avg_early_pct !== null);
+    const earlyMean = earlyArr.length
+      ? earlyArr.reduce((s, r) => s + Number(r.top3_avg_early_pct ?? 0.5), 0) / earlyArr.length
+      : 0.5;
+    return {
+      rail: clamp((0.5 - drawMean) * 2.2, -1, 1),
+      pace: clamp((0.5 - earlyMean) * 2.0, -1, 1),
+    };
+  };
+
+  const buildBucket = (
+    bucket: "Turf" | "Turf_Straight" | "AWT",
+    labelZh: string,
+    labelEn: string,
+  ) => {
+    const match = (s: string | undefined, dist: number | null | undefined) => {
+      const surf = s || "Turf";
+      const straight = isStraightTurfRace(venue, surf, Number(dist ?? 0));
+      if (bucket === "AWT") return surf === "AWT";
+      if (bucket === "Turf_Straight") return surf === "Turf" && straight;
+      return surf === "Turf" && !straight;
+    };
+    const tArr = filteredToday.filter((r) => match(r.surface, r.distance));
+    const hArr = filteredHist.filter((r) => match(r.surface, r.distance));
+    const tRaw = calcRaw(tArr);
+    const hRaw = calcRaw(hArr);
+    const nT = tArr.length;
+    const nH = hArr.length;
+    const tRail = clamp(tRaw.rail * (nT / (nT + 6)), -0.45, 0.45);
+    const tPace = clamp(tRaw.pace * (nT / (nT + 6)), -0.45, 0.45);
+    const hRail = clamp(hRaw.rail * (nH / (nH + 20)), -0.25, 0.25);
+    const hPace = clamp(hRaw.pace * (nH / (nH + 20)), -0.25, 0.25);
+    const rail = roundTo(clamp(tRail + hRail, -0.55, 0.55), 3);
+    const pace = roundTo(clamp(tPace + hPace, -0.55, 0.55), 3);
+    return {
+      today_n: nT,
+      hist_n: nH,
+      raw_today_rail: roundTo(tRaw.rail, 3),
+      raw_today_pace: roundTo(tRaw.pace, 3),
+      raw_hist_rail: roundTo(hRaw.rail, 3),
+      raw_hist_pace: roundTo(hRaw.pace, 3),
+      theta_rail: rail,
+      theta_pace: pace,
+      note_zh:
+        nT === 0 && nH === 0
+          ? `${labelZh} 尚無完場樣本，暫以中性基準運作`
+          : `${labelZh} 實測偏差（今日 ${nT} 場 · 歷史 ${nH} 場）：內外欄 ${rail >= 0 ? "+" : ""}${rail.toFixed(2)} · 步速 ${pace >= 0 ? "+" : ""}${pace.toFixed(2)}`,
+      note_en:
+        nT === 0 && nH === 0
+          ? `${labelEn}: no finished sample yet`
+          : `${labelEn} empirical (today ${nT} · hist ${nH}): rail ${rail >= 0 ? "+" : ""}${rail.toFixed(2)} · pace ${pace >= 0 ? "+" : ""}${pace.toFixed(2)}`,
+    };
+  };
+
+  return {
+    Turf: buildBucket("Turf", "草地(轉彎)", "Turf (Bend)"),
+    Turf_Straight: buildBucket("Turf_Straight", "草地(直路1000m)", "Turf (Straight 1000m)"),
+    AWT: buildBucket("AWT", "泥地 AWT", "AWT"),
+    total_today_finished: filteredToday.length,
+    total_hist_archived: filteredHist.length,
+  };
+}
+
+export function computeIntradayFormSummary(
+  finishedResults: OfficialRaceResult[],
+  beforeRaceNo?: number,
+): {
+  finished_races: number;
+  jockeys: Record<
+    string,
+    {
+      name: string;
+      rides: number;
+      wins: number;
+      seconds: number;
+      thirds: number;
+      fourths: number;
+      actual_score: number;
+      expected_score: number;
+      surplus: number;
+      form_pts: number;
+    }
+  >;
+  trainers: Record<
+    string,
+    {
+      name: string;
+      rides: number;
+      wins: number;
+      seconds: number;
+      thirds: number;
+      fourths: number;
+      actual_score: number;
+      expected_score: number;
+      surplus: number;
+      form_pts: number;
+    }
+  >;
+  top_jockeys: Array<{
+    name: string;
+    rides: number;
+    wins: number;
+    seconds: number;
+    thirds: number;
+    fourths: number;
+    actual_score: number;
+    expected_score: number;
+    surplus: number;
+    form_pts: number;
+  }>;
+  top_trainers: Array<{
+    name: string;
+    rides: number;
+    wins: number;
+    seconds: number;
+    thirds: number;
+    fourths: number;
+    actual_score: number;
+    expected_score: number;
+    surplus: number;
+    form_pts: number;
+  }>;
+  note_zh: string;
+  note_en: string;
+} {
+  const clamp = (v: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, v));
+  const eligible = finishedResults.filter(
+    (r) => beforeRaceNo === undefined || r.race_no < beforeRaceNo,
+  );
+  type Acc = {
+    name: string;
+    rides: number;
+    wins: number;
+    seconds: number;
+    thirds: number;
+    fourths: number;
+    actual_score: number;
+    expected_score: number;
+  };
+  const jAcc: Record<string, Acc> = {};
+  const tAcc: Record<string, Acc> = {};
+
+  const touch = (map: Record<string, Acc>, name: string): Acc => {
+    if (!map[name]) {
+      map[name] = { name, rides: 0, wins: 0, seconds: 0, thirds: 0, fourths: 0, actual_score: 0, expected_score: 0 };
+    }
+    return map[name];
+  };
+
+  for (const res of eligible) {
+    const valid = res.finishers.filter((f) => f.pos !== null && f.pos >= 1);
+    if (!valid.length) continue;
+    const invArr = valid.map((f) => (f.win_odds && f.win_odds > 1.0 ? 1 / f.win_odds : 0));
+    const invSum = invArr.reduce((a, b) => a + b, 0);
+    const fallbackP = 1 / Math.max(valid.length, 1);
+
+    for (let i = 0; i < valid.length; i++) {
+      const f = valid[i];
+      const pos = f.pos as number;
+      const pWin = invSum > 0 && invArr[i] > 0 ? invArr[i] / invSum : fallbackP;
+      const actual = pos === 1 ? 1.0 : pos === 2 ? 0.45 : pos === 3 ? 0.25 : pos === 4 ? 0.1 : 0.0;
+      const expected = pWin * 1.8;
+
+      const jName = (f.jockey_zh || "").trim();
+      if (jName) {
+        const a = touch(jAcc, jName);
+        a.rides++;
+        if (pos === 1) a.wins++;
+        else if (pos === 2) a.seconds++;
+        else if (pos === 3) a.thirds++;
+        else if (pos === 4) a.fourths++;
+        a.actual_score += actual;
+        a.expected_score += expected;
+      }
+
+      const tName = (f.trainer_zh || "").trim();
+      if (tName) {
+        const a = touch(tAcc, tName);
+        a.rides++;
+        if (pos === 1) a.wins++;
+        else if (pos === 2) a.seconds++;
+        else if (pos === 3) a.thirds++;
+        else if (pos === 4) a.fourths++;
+        a.actual_score += actual;
+        a.expected_score += expected;
+      }
+    }
+  }
+
+  const finalize = (map: Record<string, Acc>, mult: number, cap: number) => {
+    const out: Record<string, Acc & { surplus: number; form_pts: number }> = {};
+    for (const [k, a] of Object.entries(map)) {
+      const surplus = a.actual_score - a.expected_score;
+      const pts = clamp((surplus / (a.rides + 5)) * mult, -cap, cap);
+      out[k] = {
+        ...a,
+        actual_score: roundTo(a.actual_score, 3),
+        expected_score: roundTo(a.expected_score, 3),
+        surplus: roundTo(surplus, 3),
+        form_pts: roundTo(pts, 2),
+      };
+    }
+    return out;
+  };
+
+  const jockeys = finalize(jAcc, 4.5, 1.2);
+  const trainers = finalize(tAcc, 5.2, 1.5);
+
+  const pickTop = (map: typeof jockeys) =>
+    Object.values(map)
+      .filter((s) => s.rides >= 1 && (Math.abs(s.form_pts) >= 0.15 || s.wins > 0))
+      .sort((a, b) => b.form_pts - a.form_pts || b.wins - a.wins)
+      .slice(0, 4);
+
+  const topJockeys = pickTop(jockeys);
+  const topTrainers = pickTop(trainers);
+  const fmtList = (arr: typeof topJockeys) =>
+    arr
+      .slice(0, 2)
+      .map((s) => `${s.name} ${s.form_pts >= 0 ? "+" : ""}${s.form_pts.toFixed(2)}`)
+      .join(" · ");
+
+  const noteZh =
+    eligible.length === 0
+      ? "尚無當日完場賽果，騎練手風暫為 0.00"
+      : `今日手風（已完成 ${eligible.length} 場）：騎師 ${fmtList(topJockeys) || "平穩"} · 練馬師 ${fmtList(topTrainers) || "平穩"}`;
+  const noteEn =
+    eligible.length === 0
+      ? "No finished races yet (neutral O/E form)"
+      : `Intraday O/E (${eligible.length} races): J ${fmtList(topJockeys) || "flat"} · T ${fmtList(topTrainers) || "flat"}`;
+
+  return {
+    finished_races: eligible.length,
+    jockeys,
+    trainers,
+    top_jockeys: topJockeys,
+    top_trainers: topTrainers,
+    note_zh: noteZh,
+    note_en: noteEn,
+  };
+}
+
+export async function fetchOfficialResultForRace(
+  meetingDate: string,
+  venue: string,
+  race: RawRace,
+): Promise<OfficialRaceResult | null> {
+  try {
+    const slashDate = meetingDate.replace(/-/g, "/");
+    const url = `${HKJC_RESULTS_URL}?racedate=${slashDate}&Racecourse=${venue}&RaceNo=${race.race_no}`;
+    const res = await fetch(url, {
+      headers: {
+        "User-Agent": USER_AGENT,
+        "Accept-Language": "zh-HK,zh;q=0.9,en;q=0.8",
+      },
+    });
+    if (!res.ok) return null;
+    const html = await res.text();
+    const parsed = parseLocalResultsHtml(html);
+    if (!parsed.isOfficial) return null;
+    return {
+      meeting_date: meetingDate,
+      venue,
+      race_no: race.race_no,
+      race_name_zh: race.race_name_zh,
+      surface: race.surface,
+      rail_config: race.rail_config,
+      distance: race.distance,
+      going_zh: race.going_zh ?? "",
+      race_class_zh: race.class_zh,
+      field_size: parsed.fieldSize,
+      top4: parsed.top4,
+      finishers: parsed.finishers,
+      dividends: parsed.dividends,
+      winner_draw: parsed.winnerDraw,
+      winner_early_pos: parsed.winnerEarlyPos,
+      top3_avg_draw_pct: parsed.top3AvgDrawPct,
+      top3_avg_early_pct: parsed.top3AvgEarlyPct,
+      sectional_synced: false,
+      fetched_at: new Date().toISOString(),
+    };
+  } catch {
+    return null;
+  }
+}

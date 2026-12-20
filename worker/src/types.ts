@@ -247,8 +247,32 @@ export interface SurfaceEmpiricalBias {
   note_en: string;
 }
 
+export interface IntradayConnectionStat {
+  name: string;
+  rides: number;
+  wins: number;
+  seconds: number;
+  thirds: number;
+  fourths: number;
+  actual_score: number;
+  expected_score: number;
+  surplus: number;
+  form_pts: number;
+}
+
+export interface IntradayFormSummary {
+  finished_races: number;
+  jockeys: Record<string, IntradayConnectionStat>;
+  trainers: Record<string, IntradayConnectionStat>;
+  top_jockeys: IntradayConnectionStat[];
+  top_trainers: IntradayConnectionStat[];
+  note_zh: string;
+  note_en: string;
+}
+
 export interface EmpiricalBiasSummary {
   Turf: SurfaceEmpiricalBias;
+  Turf_Straight?: SurfaceEmpiricalBias;
   AWT: SurfaceEmpiricalBias;
   total_today_finished: number;
   total_hist_archived: number;
@@ -309,6 +333,7 @@ export interface RawMeeting {
   pool_schedule?: PoolSchedule;
   advanced_coverage?: AdvancedCoverage;
   empirical_bias?: EmpiricalBiasSummary;
+  intraday_form?: IntradayFormSummary;
   telemetry: {
     going: string;
     going_zh: string;

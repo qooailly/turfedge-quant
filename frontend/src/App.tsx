@@ -376,7 +376,17 @@ export const App: React.FC = () => {
 
   const activeRace = meeting?.races.find((r) => r.race_no === selectedRaceNo) ?? meeting?.races[0];
   const tel = meeting?.telemetry;
-  const empSurf = activeRace ? meeting?.empirical_bias?.[activeRace.surface] : null;
+  const isActiveStraight =
+    activeRace &&
+    (activeRace.venue || meeting?.venue) === 'ST' &&
+    activeRace.surface === 'Turf' &&
+    Number(activeRace.distance) === 1000;
+  const empSurf = activeRace
+    ? isActiveStraight
+      ? meeting?.empirical_bias?.Turf_Straight ?? meeting?.empirical_bias?.Turf
+      : meeting?.empirical_bias?.[activeRace.surface]
+    : null;
+  const topHotJ = meeting?.intraday_form?.top_jockeys?.[0];
   const hasCustomParams =
     params.mode !== DEFAULT_PARAMS.mode ||
     params.kelly !== DEFAULT_PARAMS.kelly ||
@@ -468,9 +478,17 @@ export const App: React.FC = () => {
                     <span className="text-emerald mono">
                       {t(
                         lang,
-                        `實測欄偏 ${empSurf.theta_rail >= 0 ? '+' : ''}${empSurf.theta_rail.toFixed(2)}`,
-                        `Bias ${empSurf.theta_rail >= 0 ? '+' : ''}${empSurf.theta_rail.toFixed(2)}`,
+                        `${isActiveStraight ? '直路' : activeRace.surface === 'AWT' ? '泥地' : '草地'}實測欄偏 ${empSurf.theta_rail >= 0 ? '+' : ''}${empSurf.theta_rail.toFixed(2)}`,
+                        `${isActiveStraight ? 'Straight' : activeRace.surface} bias ${empSurf.theta_rail >= 0 ? '+' : ''}${empSurf.theta_rail.toFixed(2)}`,
                       )}
+                    </span>
+                  </>
+                )}
+                {topHotJ && topHotJ.form_pts >= 0.2 && (
+                  <>
+                    <span>·</span>
+                    <span className="text-amber mono">
+                      {t(lang, `騎師手風 ${topHotJ.name} +${topHotJ.form_pts.toFixed(2)}`, `Hot J ${topHotJ.name} +${topHotJ.form_pts.toFixed(2)}`)}
                     </span>
                   </>
                 )}
@@ -504,6 +522,7 @@ export const App: React.FC = () => {
                   dailyCap={params.daily_cap}
                   totalDailyArmed={meeting.meeting_summary.total_armed_stake_hkd}
                   empiricalBias={meeting.empirical_bias ?? null}
+                  intradayForm={meeting.intraday_form ?? null}
                   lang={lang}
                   onLockT2m={handleLockT2m}
                   locking={locking}

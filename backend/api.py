@@ -282,7 +282,13 @@ def _compute_meeting_cached(config: Dict[str, Any]) -> tuple[str, bytes, bool]:
     }
 
     attach_advanced_profiles(m, adv_map)
-    payload = evaluate_meeting(m, config, custom_overlays=overlays, empirical_bias=emp_bias)
+    payload = evaluate_meeting(
+        m,
+        config,
+        custom_overlays=overlays,
+        empirical_bias=emp_bias,
+        finished_results=sorted(results_map.values(), key=lambda x: x.get("race_no", 0)),
+    )
     payload["meta"] = {
         "state_version": state.version,
         "last_synced_at": state.last_sync_at,

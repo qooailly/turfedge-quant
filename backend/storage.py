@@ -1091,7 +1091,7 @@ class Storage:
         with self._connect() as conn:
             rows = conn.execute(
                 """
-                SELECT meeting_date, venue, surface, rail_config, top3_avg_draw_pct, top3_avg_early_pct
+                SELECT meeting_date, venue, surface, distance, rail_config, top3_avg_draw_pct, top3_avg_early_pct
                 FROM race_official_results
                 WHERE venue = ? AND top3_avg_draw_pct IS NOT NULL
                 ORDER BY meeting_date DESC, race_no DESC
@@ -1100,9 +1100,21 @@ class Storage:
                 (venue,),
             ).fetchall()
 
-        def _build(surface: str) -> Dict[str, Any]:
-            t_rows = [r for r in rows if r["meeting_date"] == meeting_date and (r["surface"] or "Turf") == surface]
-            h_rows = [r for r in rows if r["meeting_date"] < meeting_date and (r["surface"] or "Turf") == surface]
+        def _is_straight(surf: str, dist: Any) -> bool:
+            return venue.upper() == "ST" and (surf or "Turf") == "Turf" and int(dist or 0) == 1000
+
+        def _build(bucket: str, lbl_zh: str, lbl_en: str) -> Dict[str, Any]:
+            def _match(r: Any) -> bool:
+                s = r["surface"] or "Turf"
+                st = _is_straight(s, r["distance"])
+                if bucket == "AWT":
+                    return s == "AWT"
+                if bucket == "Turf_Straight":
+                    return s == "Turf" and st
+                return s == "Turf" and not st
+
+            t_rows = [r for r in rows if r["meeting_date"] == meeting_date and _match(r)]
+            h_rows = [r for r in rows if r["meeting_date"] < meeting_date and _match(r)]
 
             def _calc_raw(arr: list) -> Tuple[float, float]:
                 if not arr:
@@ -1121,7 +1133,6 @@ class Storage:
             h_pace = _clamp(hr_p * (nh / (nh + 20)), -0.25, 0.25)
             rail = round(_clamp(t_rail + h_rail, -0.55, 0.55), 3)
             pace = round(_clamp(t_pace + h_pace, -0.55, 0.55), 3)
-            lbl = "泥地 AWT" if surface == "AWT" else "草地"
             return {
                 "today_n": nt,
                 "hist_n": nh,
@@ -1132,24 +1143,26 @@ class Storage:
                 "theta_rail": rail,
                 "theta_pace": pace,
                 "note_zh": (
-                    f"{lbl} 尚無完場樣本，暫以中性基準運作"
+                    f"{lbl_zh} 尚無完場樣本，暫以中性基準運作"
                     if nt == 0 and nh == 0
-                    else f"{lbl} 實測偏差（今日 {nt} 場 · 歷史 {nh} 場）：內外欄 {rail:+.2f} · 步速 {pace:+.2f}"
+                    else f"{lbl_zh} 實測偏差（今日 {nt} 場 · 歷史 {nh} 場）：內外欄 {rail:+.2f} · 步速 {pace:+.2f}"
                 ),
                 "note_en": (
-                    f"{surface}: no finished sample yet"
+                    f"{lbl_en}: no finished sample yet"
                     if nt == 0 and nh == 0
-                    else f"{surface} empirical (today {nt} · hist {nh}): rail {rail:+.2f} · pace {pace:+.2f}"
+                    else f"{lbl_en} empirical (today {nt} · hist {nh}): rail {rail:+.2f} · pace {pace:+.2f}"
                 ),
             }
 
-        turf = _build("Turf")
-        awt = _build("AWT")
+        turf = _build("Turf", "草地(轉彎)", "Turf (Bend)")
+        turf_st = _build("Turf_Straight", "草地(直路1000m)", "Turf (Straight 1000m)")
+        awt = _build("AWT", "泥地 AWT", "AWT")
         return {
             "Turf": turf,
+            "Turf_Straight": turf_st,
             "AWT": awt,
-            "total_today_finished": turf["today_n"] + awt["today_n"],
-            "total_hist_archived": turf["hist_n"] + awt["hist_n"],
+            "total_today_finished": turf["today_n"] + turf_st["today_n"] + awt["today_n"],
+            "total_hist_archived": turf["hist_n"] + turf_st["hist_n"] + awt["hist_n"],
         }
 
     def get_results_archive_summary(self, limit_races: int = 120) -> Dict[str, Any]:

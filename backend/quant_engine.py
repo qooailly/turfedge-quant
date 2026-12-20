@@ -985,11 +985,132 @@ def select_strategy_and_optimize_portfolio(
     }
 
 
+def compute_intraday_form_summary(
+    finished_results: List[Dict[str, Any]],
+    before_race_no: Optional[int] = None,
+) -> Dict[str, Any]:
+    """Compute strictly causal intraday jockey/trainer O/E form (Actual - Market Expected)."""
+    eligible = [
+        r for r in finished_results
+        if before_race_no is None or int(r.get("race_no", 999)) < before_race_no
+    ]
+
+    def _new_acc(name: str) -> Dict[str, Any]:
+        return {
+            "name": name,
+            "rides": 0,
+            "wins": 0,
+            "seconds": 0,
+            "thirds": 0,
+            "fourths": 0,
+            "actual_score": 0.0,
+            "expected_score": 0.0,
+        }
+
+    j_acc: Dict[str, Dict[str, Any]] = {}
+    t_acc: Dict[str, Dict[str, Any]] = {}
+
+    for res in eligible:
+        valid = [f for f in (res.get("finishers") or []) if f.get("pos") is not None and int(f["pos"]) >= 1]
+        if not valid:
+            continue
+        inv_arr = [
+            1.0 / float(f["win_odds"]) if f.get("win_odds") and float(f["win_odds"]) > 1.0 else 0.0
+            for f in valid
+        ]
+        inv_sum = sum(inv_arr)
+        fallback_p = 1.0 / max(len(valid), 1)
+        for i, f in enumerate(valid):
+            pos = int(f["pos"])
+            p_win = (inv_arr[i] / inv_sum) if (inv_sum > 0 and inv_arr[i] > 0) else fallback_p
+            actual = 1.0 if pos == 1 else (0.45 if pos == 2 else (0.25 if pos == 3 else (0.10 if pos == 4 else 0.0)))
+            expected = p_win * 1.80
+
+            jn = str(f.get("jockey_zh") or "").strip()
+            if jn:
+                a = j_acc.setdefault(jn, _new_acc(jn))
+                a["rides"] += 1
+                if pos == 1:
+                    a["wins"] += 1
+                elif pos == 2:
+                    a["seconds"] += 1
+                elif pos == 3:
+                    a["thirds"] += 1
+                elif pos == 4:
+                    a["fourths"] += 1
+                a["actual_score"] += actual
+                a["expected_score"] += expected
+
+            tn = str(f.get("trainer_zh") or "").strip()
+            if tn:
+                a = t_acc.setdefault(tn, _new_acc(tn))
+                a["rides"] += 1
+                if pos == 1:
+                    a["wins"] += 1
+                elif pos == 2:
+                    a["seconds"] += 1
+                elif pos == 3:
+                    a["thirds"] += 1
+                elif pos == 4:
+                    a["fourths"] += 1
+                a["actual_score"] += actual
+                a["expected_score"] += expected
+
+    def _finalize(acc: Dict[str, Dict[str, Any]], mult: float, cap: float) -> Dict[str, Dict[str, Any]]:
+        out: Dict[str, Dict[str, Any]] = {}
+        for k, a in acc.items():
+            surplus = a["actual_score"] - a["expected_score"]
+            pts = _clamp((surplus / (a["rides"] + 5.0)) * mult, -cap, cap)
+            out[k] = {
+                **a,
+                "actual_score": round(a["actual_score"], 3),
+                "expected_score": round(a["expected_score"], 3),
+                "surplus": round(surplus, 3),
+                "form_pts": round(pts, 2),
+            }
+        return out
+
+    jockeys = _finalize(j_acc, 4.5, 1.2)
+    trainers = _finalize(t_acc, 5.2, 1.5)
+
+    def _top(m: Dict[str, Dict[str, Any]]) -> List[Dict[str, Any]]:
+        return sorted(
+            [s for s in m.values() if s["rides"] >= 1 and (abs(s["form_pts"]) >= 0.15 or s["wins"] > 0)],
+            key=lambda s: (s["form_pts"], s["wins"]),
+            reverse=True,
+        )[:4]
+
+    top_j = _top(jockeys)
+    top_t = _top(trainers)
+
+    def _fmt(arr: List[Dict[str, Any]]) -> str:
+        return " · ".join(f"{s['name']} {s['form_pts']:+.2f}" for s in arr[:2])
+
+    return {
+        "finished_races": len(eligible),
+        "jockeys": jockeys,
+        "trainers": trainers,
+        "top_jockeys": top_j,
+        "top_trainers": top_t,
+        "note_zh": (
+            "尚無當日完場賽果，騎練手風暫為 0.00"
+            if not eligible
+            else f"今日手風（已完成 {len(eligible)} 場）：騎師 {_fmt(top_j) or '平穩'} · 練馬師 {_fmt(top_t) or '平穩'}"
+        ),
+        "note_en": (
+            "No finished races yet (neutral O/E form)"
+            if not eligible
+            else f"Intraday O/E ({len(eligible)} races): J {_fmt(top_j) or 'flat'} · T {_fmt(top_t) or 'flat'}"
+        ),
+    }
+
+
 def evaluate_meeting(
     raw_meeting: Dict[str, Any],
     config: Dict[str, Any],
     custom_overlays: Optional[Dict[Tuple[int, int], Dict[str, float]]] = None,
     empirical_bias: Optional[Dict[str, Any]] = None,
+    finished_results: Optional[List[Dict[str, Any]]] = None,
 ) -> Dict[str, Any]:
     """Run full two-stage pipeline across all races and enforce daily capital cap."""
     mode = config.get("mode", "Mode B")
@@ -1004,6 +1125,11 @@ def evaluate_meeting(
             "AWT": {"theta_rail": 0.0, "theta_pace": 0.0},
         },
     )
+    meeting_intraday_form = (
+        compute_intraday_form_summary(finished_results)
+        if finished_results
+        else raw_meeting.get("intraday_form")
+    )
 
     evaluated_races: List[Dict[str, Any]] = []
     p_finals_by_race: Dict[int, List[float]] = {}
@@ -1011,12 +1137,23 @@ def evaluate_meeting(
     for raw_race in raw_meeting["races"]:
         race_no = raw_race["race_no"]
         surface = raw_race["surface"]
+        is_straight = (
+            str(raw_race.get("venue") or raw_meeting.get("venue") or "").upper() == "ST"
+            and surface == "Turf"
+            and int(raw_race.get("distance") or 0) == 1000
+        )
+        track_bucket = "Turf_Straight" if is_straight else surface
         manual_bias = intraday_map.get(surface, {"theta_rail": 0.0, "theta_pace": 0.0})
-        emp_surf = (empirical_bias or {}).get(surface) or {}
+        emp_surf = (
+            ((empirical_bias or {}).get("Turf_Straight") or (empirical_bias or {}).get("Turf") or {})
+            if is_straight
+            else ((empirical_bias or {}).get(surface) or {})
+        )
         bias = {
             "theta_rail": round(_clamp(float(manual_bias.get("theta_rail", 0.0)) + float(emp_surf.get("theta_rail", 0.0)), -1.0, 1.0), 3),
             "theta_pace": round(_clamp(float(manual_bias.get("theta_pace", 0.0)) + float(emp_surf.get("theta_pace", 0.0)), -1.0, 1.0), 3),
         }
+        race_form = compute_intraday_form_summary(finished_results, before_race_no=race_no) if finished_results else None
 
         runners_copy = []
         for r in raw_race["runners"]:
@@ -1030,12 +1167,23 @@ def evaluate_meeting(
                 if "base_form_vs_par" in ov:
                     rc["base_form_vs_par"] = ov["base_form_vs_par"]
                 rc["custom_override"] = True
+            if race_form:
+                j_adj = float((race_form["jockeys"].get(str(rc.get("jockey_zh") or "").strip()) or {}).get("form_pts", 0.0))
+                t_adj = float((race_form["trainers"].get(str(rc.get("trainer_zh") or "").strip()) or {}).get("form_pts", 0.0))
+                rc["connection_surface_delta"] = round(float(rc.get("connection_surface_delta", 0.0)) + j_adj + t_adj, 2)
+                rc["_j_form_adj"] = j_adj
+                rc["_t_form_adj"] = t_adj
+            rc["_track_bucket"] = track_bucket
             runners_copy.append(rc)
 
         overseas_coverage = sum(1 for r in runners_copy if r.get("aus_odds")) / max(len(runners_copy), 1)
         weights = compute_dynamic_weights(raw_race, mode, overseas_coverage)
 
         stage1_runners = score_stage1(runners_copy, raw_race, bias)
+        for sr in stage1_runners:
+            sr["intraday_adj_breakdown"]["jockey_form_adj"] = round(float(sr.pop("_j_form_adj", 0.0)), 2)
+            sr["intraday_adj_breakdown"]["trainer_form_adj"] = round(float(sr.pop("_t_form_adj", 0.0)), 2)
+            sr["intraday_adj_breakdown"]["track_bucket"] = str(sr.pop("_track_bucket", track_bucket))
         stage2_runners, hkausdiff = fuse_stage2(
             stage1_runners,
             raw_race,
@@ -1345,6 +1493,7 @@ def evaluate_meeting(
         "rail_summary": raw_meeting["rail_summary"],
         "advanced_coverage": raw_meeting.get("advanced_coverage"),
         "empirical_bias": empirical_bias if empirical_bias is not None else raw_meeting.get("empirical_bias"),
+        "intraday_form": meeting_intraday_form,
         "telemetry": raw_meeting["telemetry"],
         "config": {
             "mode": mode,

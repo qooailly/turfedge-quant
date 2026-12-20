@@ -1,4 +1,15 @@
-import { EmpiricalBiasSummary, MeetingConfig, OverlayMap, PortfolioTicket, RawMeeting, RawRace, RawRunner } from "./types";
+import {
+  EmpiricalBiasSummary,
+  IntradayConnectionStat,
+  IntradayFormSummary,
+  MeetingConfig,
+  OfficialRaceResult,
+  OverlayMap,
+  PortfolioTicket,
+  RawMeeting,
+  RawRace,
+  RawRunner,
+} from "./types";
 
 const STERN_L2 = 0.81;
 const STERN_L3 = 0.68;
@@ -507,21 +518,149 @@ function fractionalKelly(prob: number, odds: number, mult: number, cap = 0.03): 
   return Math.min(raw * mult, cap);
 }
 
+function computeCausalIntradayForm(
+  finishedResults: OfficialRaceResult[],
+  beforeRaceNo?: number,
+): IntradayFormSummary {
+  const eligible = finishedResults.filter(
+    (r) => beforeRaceNo === undefined || r.race_no < beforeRaceNo,
+  );
+  type Acc = {
+    name: string;
+    rides: number;
+    wins: number;
+    seconds: number;
+    thirds: number;
+    fourths: number;
+    actual_score: number;
+    expected_score: number;
+  };
+  const jAcc: Record<string, Acc> = {};
+  const tAcc: Record<string, Acc> = {};
+  const touch = (map: Record<string, Acc>, name: string): Acc => {
+    if (!map[name]) {
+      map[name] = { name, rides: 0, wins: 0, seconds: 0, thirds: 0, fourths: 0, actual_score: 0, expected_score: 0 };
+    }
+    return map[name];
+  };
+
+  for (const res of eligible) {
+    const valid = (res.finishers || []).filter((f) => f.pos !== null && f.pos >= 1);
+    if (!valid.length) continue;
+    const invArr = valid.map((f) => (f.win_odds && f.win_odds > 1.0 ? 1 / f.win_odds : 0));
+    const invSum = invArr.reduce((a, b) => a + b, 0);
+    const fallbackP = 1 / Math.max(valid.length, 1);
+    for (let i = 0; i < valid.length; i++) {
+      const f = valid[i];
+      const pos = f.pos as number;
+      const pWin = invSum > 0 && invArr[i] > 0 ? invArr[i] / invSum : fallbackP;
+      const actual = pos === 1 ? 1.0 : pos === 2 ? 0.45 : pos === 3 ? 0.25 : pos === 4 ? 0.1 : 0.0;
+      const expected = pWin * 1.8;
+      const jName = (f.jockey_zh || "").trim();
+      if (jName) {
+        const a = touch(jAcc, jName);
+        a.rides++;
+        if (pos === 1) a.wins++;
+        else if (pos === 2) a.seconds++;
+        else if (pos === 3) a.thirds++;
+        else if (pos === 4) a.fourths++;
+        a.actual_score += actual;
+        a.expected_score += expected;
+      }
+      const tName = (f.trainer_zh || "").trim();
+      if (tName) {
+        const a = touch(tAcc, tName);
+        a.rides++;
+        if (pos === 1) a.wins++;
+        else if (pos === 2) a.seconds++;
+        else if (pos === 3) a.thirds++;
+        else if (pos === 4) a.fourths++;
+        a.actual_score += actual;
+        a.expected_score += expected;
+      }
+    }
+  }
+
+  const finalize = (map: Record<string, Acc>, mult: number, cap: number): Record<string, IntradayConnectionStat> => {
+    const out: Record<string, IntradayConnectionStat> = {};
+    for (const [k, a] of Object.entries(map)) {
+      const surplus = a.actual_score - a.expected_score;
+      const pts = clamp((surplus / (a.rides + 5)) * mult, -cap, cap);
+      out[k] = {
+        ...a,
+        actual_score: roundTo(a.actual_score, 3),
+        expected_score: roundTo(a.expected_score, 3),
+        surplus: roundTo(surplus, 3),
+        form_pts: roundTo(pts, 2),
+      };
+    }
+    return out;
+  };
+
+  const jockeys = finalize(jAcc, 4.5, 1.2);
+  const trainers = finalize(tAcc, 5.2, 1.5);
+  const pickTop = (map: Record<string, IntradayConnectionStat>) =>
+    Object.values(map)
+      .filter((s) => s.rides >= 1 && (Math.abs(s.form_pts) >= 0.15 || s.wins > 0))
+      .sort((a, b) => b.form_pts - a.form_pts || b.wins - a.wins)
+      .slice(0, 4);
+  const topJ = pickTop(jockeys);
+  const topT = pickTop(trainers);
+  const fmt = (arr: IntradayConnectionStat[]) =>
+    arr
+      .slice(0, 2)
+      .map((s) => `${s.name} ${s.form_pts >= 0 ? "+" : ""}${s.form_pts.toFixed(2)}`)
+      .join(" · ");
+
+  return {
+    finished_races: eligible.length,
+    jockeys,
+    trainers,
+    top_jockeys: topJ,
+    top_trainers: topT,
+    note_zh:
+      eligible.length === 0
+        ? "尚無當日完場賽果，騎練手風暫為 0.00"
+        : `今日手風（已完成 ${eligible.length} 場）：騎師 ${fmt(topJ) || "平穩"} · 練馬師 ${fmt(topT) || "平穩"}`,
+    note_en:
+      eligible.length === 0
+        ? "No finished races yet (neutral O/E form)"
+        : `Intraday O/E (${eligible.length} races): J ${fmt(topJ) || "flat"} · T ${fmt(topT) || "flat"}`,
+  };
+}
+
 export function evaluateMeeting(
   rawMeeting: RawMeeting,
   config: MeetingConfig,
   overlays: OverlayMap = {},
   empiricalBias?: EmpiricalBiasSummary,
+  finishedResults?: OfficialRaceResult[],
 ) {
   const pFinalsByRace: Record<number, number[]> = {};
   const qinByRace: Record<number, number[][]> = {};
+  const meetingIntradayForm =
+    finishedResults && finishedResults.length > 0
+      ? computeCausalIntradayForm(finishedResults)
+      : rawMeeting.intraday_form;
+
   const evaluatedRaces = rawMeeting.races.map((rawRace) => {
     const manualBias = config.intraday_bias[rawRace.surface] ?? { theta_rail: 0, theta_pace: 0 };
-    const empSurf = empiricalBias?.[rawRace.surface];
+    const isStraight =
+      (rawRace.venue || rawMeeting.venue) === "ST" &&
+      rawRace.surface === "Turf" &&
+      Number(rawRace.distance) === 1000;
+    const trackBucket = isStraight ? "Turf_Straight" : rawRace.surface;
+    const empSurf = isStraight
+      ? empiricalBias?.Turf_Straight ?? empiricalBias?.Turf
+      : empiricalBias?.[rawRace.surface];
     const bias = {
       theta_rail: roundTo(clamp(manualBias.theta_rail + (empSurf?.theta_rail ?? 0), -1, 1), 3),
       theta_pace: roundTo(clamp(manualBias.theta_pace + (empSurf?.theta_pace ?? 0), -1, 1), 3),
     };
+    const raceForm =
+      finishedResults && finishedResults.length > 0
+        ? computeCausalIntradayForm(finishedResults, rawRace.race_no)
+        : null;
     const runnersCopy: RawRunner[] = rawRace.runners.map((r) => {
       const ov = overlays[`${rawRace.race_no}:${r.horse_no}`];
       if (!ov) return { ...r };
@@ -554,6 +693,9 @@ export function evaluateMeeting(
       const livePaceAdj = bias.theta_pace * paceSign * 2.8;
       const spatialAdj = roundTo(staticSpatial + liveRailAdj + livePaceAdj, 2);
 
+      const jFormAdj = raceForm?.jockeys[(r.jockey_zh || "").trim()]?.form_pts ?? 0;
+      const tFormAdj = raceForm?.trainers[(r.trainer_zh || "").trim()]?.form_pts ?? 0;
+
       let baseFormRaw = r.base_form_vs_par;
       let speedFigOut = r.speed_figure_s2_peak3;
       let hasPriorSfOut = r.has_prior_speed_figure;
@@ -578,7 +720,7 @@ export function evaluateMeeting(
         orthogonal_residuals_net: orthNet,
         spatial_rail_map_adj: spatialAdj,
         drafting_incident_adj: roundTo(r.drafting_incident_adj, 2),
-        connection_surface_delta: roundTo(r.connection_surface_delta, 2),
+        connection_surface_delta: roundTo(r.connection_surface_delta + jFormAdj + tFormAdj, 2),
       };
       const ih = roundTo(
         100 +
@@ -608,6 +750,9 @@ export function evaluateMeeting(
           static_spatial: staticSpatial,
           live_rail_adj: roundTo(liveRailAdj, 2),
           live_pace_adj: roundTo(livePaceAdj, 2),
+          jockey_form_adj: roundTo(jFormAdj, 2),
+          trainer_form_adj: roundTo(tFormAdj, 2),
+          track_bucket: trackBucket,
         },
         ih_index_v1: ih,
         p_model: 0,
@@ -1494,7 +1639,7 @@ export function evaluateMeeting(
     .slice(0, 10);
 
   return {
-    engine_version: "TurfEdge Quant v4.0 (Live T-3m Lock + Official Results Archive + Sectionals)",
+    engine_version: "TurfEdge Quant v4.2 (Intraday Track + Jockey/Trainer O/E Form + Edge Resilience)",
     data_mode: rawMeeting.data_mode,
     meeting_date: rawMeeting.meeting_date,
     venue: rawMeeting.venue,
@@ -1502,6 +1647,7 @@ export function evaluateMeeting(
     rail_summary: rawMeeting.rail_summary,
     advanced_coverage: rawMeeting.advanced_coverage,
     empirical_bias: empiricalBias ?? rawMeeting.empirical_bias ?? null,
+    intraday_form: meetingIntradayForm ?? null,
     telemetry: rawMeeting.telemetry,
     config,
     meeting_summary: {

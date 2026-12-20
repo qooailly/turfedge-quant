@@ -19,13 +19,14 @@ import {
   STYLE_LABELS,
   t,
 } from '../i18n';
-import { EmpiricalBiasSummary, Lang, RaceData, Runner } from '../types';
+import { EmpiricalBiasSummary, IntradayFormSummary, Lang, RaceData, Runner } from '../types';
 
 interface RaceOverviewProps {
   race: RaceData;
   dailyCap: number;
   totalDailyArmed: number;
   empiricalBias?: EmpiricalBiasSummary | null;
+  intradayForm?: IntradayFormSummary | null;
   lang: Lang;
   onLockT2m: (raceNo: number) => void;
   locking: boolean;
@@ -188,6 +189,8 @@ export const RaceOverview: React.FC<RaceOverviewProps> = ({
   race,
   dailyCap,
   totalDailyArmed,
+  empiricalBias,
+  intradayForm,
   lang,
   onLockT2m,
   locking,
@@ -467,6 +470,109 @@ export const RaceOverview: React.FC<RaceOverviewProps> = ({
           </div>
         </section>
       )}
+
+      {/* 1b. Compact Intraday Track Bias & Jockey/Trainer Form Strip */}
+      {(() => {
+        const isStraightRace =
+          race.venue === 'ST' && race.surface === 'Turf' && Number(race.distance) === 1000;
+        const empSurf = isStraightRace
+          ? empiricalBias?.Turf_Straight ?? empiricalBias?.Turf
+          : empiricalBias?.[race.surface];
+        const bucketLabel = isStraightRace
+          ? t(lang, '草地直路1000m', 'Turf 1000m Str')
+          : race.surface === 'AWT'
+          ? t(lang, '泥地AWT', 'AWT')
+          : t(lang, '草地轉彎', 'Turf Bend');
+        const hotJ = (intradayForm?.top_jockeys ?? []).slice(0, 3);
+        const hotT = (intradayForm?.top_trainers ?? []).slice(0, 2);
+        const hasTrack = Boolean(empSurf && empSurf.today_n > 0);
+        const hasForm = Boolean(intradayForm && intradayForm.finished_races > 0);
+        if (!hasTrack && !hasForm) return null;
+
+        const railVal = empSurf?.theta_rail ?? 0;
+        const paceVal = empSurf?.theta_pace ?? 0;
+        const railDesc =
+          railVal >= 0.08
+            ? t(lang, '偏利內檔', 'Inner rail')
+            : railVal <= -0.08
+            ? t(lang, '偏利外檔', 'Outer rail')
+            : t(lang, '檔位中性', 'Neutral draw');
+        const paceDesc =
+          paceVal >= 0.08
+            ? t(lang, '利前領/放頭', 'Leader/on-pace')
+            : paceVal <= -0.08
+            ? t(lang, '利後上追趕', 'Closers favored')
+            : t(lang, '步速中性', 'Neutral pace');
+
+        return (
+          <div className="intraday-form-strip" aria-label="Intraday Track and Form">
+            <div className="intraday-form-group">
+              <span style={{ fontWeight: 700, color: 'var(--text-primary)' }}>
+                {t(lang, `當日形勢 · ${bucketLabel}`, `Today's Bias · ${bucketLabel}`)}
+              </span>
+              {hasTrack && empSurf ? (
+                <>
+                  <span className="intraday-chip mono">
+                    {t(lang, `n=${empSurf.today_n}場`, `n=${empSurf.today_n}`)}
+                  </span>
+                  <span className={`intraday-chip ${Math.abs(railVal) >= 0.08 ? 'text-sky' : 'text-secondary'}`}>
+                    {railDesc} ({railVal >= 0 ? '+' : ''}
+                    {railVal.toFixed(2)})
+                  </span>
+                  <span className={`intraday-chip ${Math.abs(paceVal) >= 0.08 ? 'text-amber' : 'text-secondary'}`}>
+                    {paceDesc} ({paceVal >= 0 ? '+' : ''}
+                    {paceVal.toFixed(2)})
+                  </span>
+                </>
+              ) : (
+                <span className="text-muted">
+                  {t(lang, '本跑道組別未有完場樣本', 'No finished races on this bucket yet')}
+                </span>
+              )}
+            </div>
+            {hasForm && (hotJ.length > 0 || hotT.length > 0) && (
+              <div className="intraday-form-group">
+                {hotJ.length > 0 && (
+                  <>
+                    <span className="text-muted">{t(lang, '騎師手風', 'Hot J')}</span>
+                    {hotJ.map((j) => (
+                      <span key={`hj-${j.name}`} className="intraday-chip mono">
+                        <span>{j.name}</span>
+                        <span className="text-muted">
+                          {j.wins}-{j.seconds}-{j.thirds}
+                        </span>
+                        <span className={j.form_pts >= 0 ? 'text-emerald' : 'text-coral'}>
+                          {j.form_pts >= 0 ? '+' : ''}
+                          {j.form_pts.toFixed(2)}
+                        </span>
+                      </span>
+                    ))}
+                  </>
+                )}
+                {hotT.length > 0 && (
+                  <>
+                    <span className="text-muted" style={{ marginLeft: 4 }}>
+                      {t(lang, '練馬師', 'Hot T')}
+                    </span>
+                    {hotT.map((tr) => (
+                      <span key={`ht-${tr.name}`} className="intraday-chip mono">
+                        <span>{tr.name}</span>
+                        <span className="text-muted">
+                          {tr.wins}-{tr.seconds}-{tr.thirds}
+                        </span>
+                        <span className={tr.form_pts >= 0 ? 'text-emerald' : 'text-coral'}>
+                          {tr.form_pts >= 0 ? '+' : ''}
+                          {tr.form_pts.toFixed(2)}
+                        </span>
+                      </span>
+                    ))}
+                  </>
+                )}
+              </div>
+            )}
+          </div>
+        );
+      })()}
 
       {/* 2. Hero 5-Card Strip: 1 Banker + 4 Legs */}
       {heroPicks.banker && (
@@ -915,6 +1021,18 @@ export const RaceOverview: React.FC<RaceOverviewProps> = ({
                       </span>,
                     );
                   }
+                  if (
+                    signalPills.length < 2 &&
+                    (r.intraday_adj_breakdown.jockey_form_adj ?? 0) +
+                      (r.intraday_adj_breakdown.trainer_form_adj ?? 0) >=
+                      0.4
+                  ) {
+                    signalPills.push(
+                      <span key="hot" className="tag tag-amber">
+                        {t(lang, '手風旺', 'Hot Form')}
+                      </span>,
+                    );
+                  }
                   if (signalPills.length < 2 && finLabel) {
                     signalPills.push(
                       <span key="fin" className={`tag ${finPos === 1 ? 'tag-amber' : 'tag-emerald'}`}>
@@ -1081,6 +1199,38 @@ export const RaceOverview: React.FC<RaceOverviewProps> = ({
                   <div className="inspector-muted-line">
                     {t(lang, '無顯著調整 (0.00)：', 'No material adj (0.00): ')}
                     {negligibleFactors.map(([k]) => FACTOR_LABELS[k]?.[lang] ?? k).join(' / ')}
+                  </div>
+                )}
+
+                {((activeRunner.intraday_adj_breakdown.jockey_form_adj ?? 0) !== 0 ||
+                  (activeRunner.intraday_adj_breakdown.trainer_form_adj ?? 0) !== 0) && (
+                  <div className="inspector-muted-line" style={{ marginTop: 4 }}>
+                    {t(lang, '當日騎練手風（已計入騎練因子）：', 'Intraday J/T form (in connection factor): ')}
+                    <span className="mono">
+                      {t(lang, '騎師', 'J')}{' '}
+                      <span
+                        className={
+                          (activeRunner.intraday_adj_breakdown.jockey_form_adj ?? 0) >= 0
+                            ? 'text-emerald'
+                            : 'text-coral'
+                        }
+                      >
+                        {(activeRunner.intraday_adj_breakdown.jockey_form_adj ?? 0) >= 0 ? '+' : ''}
+                        {(activeRunner.intraday_adj_breakdown.jockey_form_adj ?? 0).toFixed(2)}
+                      </span>
+                      {' · '}
+                      {t(lang, '練馬師', 'T')}{' '}
+                      <span
+                        className={
+                          (activeRunner.intraday_adj_breakdown.trainer_form_adj ?? 0) >= 0
+                            ? 'text-emerald'
+                            : 'text-coral'
+                        }
+                      >
+                        {(activeRunner.intraday_adj_breakdown.trainer_form_adj ?? 0) >= 0 ? '+' : ''}
+                        {(activeRunner.intraday_adj_breakdown.trainer_form_adj ?? 0).toFixed(2)}
+                      </span>
+                    </span>
                   </div>
                 )}
               </div>

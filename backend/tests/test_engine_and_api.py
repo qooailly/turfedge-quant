@@ -373,6 +373,71 @@ class TestQuantEngineAndAPI(unittest.TestCase):
         self.assertEqual(parsed["dividends"]["QTT"], [{"comb": "14,4,8,5", "nums": [14, 4, 8, 5], "dividend": 64000.0}])
         self.assertNotIn("DBL", parsed["dividends"])
 
+    def test_intraday_jockey_trainer_oe_causality_and_straight_vs_bend_bias(self) -> None:
+        from backend.quant_engine import compute_intraday_form_summary
+
+        # Synthetic R1 (ST 1000m straight) and R2 (ST 1400m bend)
+        res_r1 = {
+            "meeting_date": "2026-12-20",
+            "venue": "ST",
+            "race_no": 1,
+            "surface": "Turf",
+            "distance": 1000,
+            "top3_avg_draw_pct": 0.90,  # strong outer-rail winner on straight 1000m
+            "top3_avg_early_pct": 0.25,
+            "finishers": [
+                {"pos": 1, "jockey_zh": "冷門騎", "trainer_zh": "冷門練", "win_odds": 20.0},
+                {"pos": 2, "jockey_zh": "甲", "trainer_zh": "甲練", "win_odds": 5.0},
+                {"pos": 3, "jockey_zh": "乙", "trainer_zh": "乙練", "win_odds": 4.0},
+                {"pos": 4, "jockey_zh": "丙", "trainer_zh": "丙練", "win_odds": 3.0},
+                {"pos": 5, "jockey_zh": "大熱騎", "trainer_zh": "大熱練", "win_odds": 1.8},
+            ],
+        }
+        form_all = compute_intraday_form_summary([res_r1])
+        # Zero-sum property across all riders in R1
+        sum_surplus = sum(s["surplus"] for s in form_all["jockeys"].values())
+        self.assertAlmostEqual(sum_surplus, 0.0, places=2)
+        self.assertGreater(form_all["jockeys"]["冷門騎"]["form_pts"], 0.3)
+        self.assertLess(form_all["jockeys"]["大熱騎"]["form_pts"], -0.2)
+
+        # Strict causality: R1 itself must NOT see R1's result
+        form_before_r1 = compute_intraday_form_summary([res_r1], before_race_no=1)
+        self.assertEqual(form_before_r1["finished_races"], 0)
+        self.assertEqual(form_before_r1["jockeys"], {})
+
+        # Straight 1000m must be separated from Bend Turf in storage bias stats
+        with tempfile.TemporaryDirectory() as tmp:
+            st = Storage(db_path=Path(tmp) / "bias.db")
+            st.upsert_official_result({
+                "meeting_date": "2026-12-20", "venue": "ST", "race_no": 1,
+                "race_name_zh": "直路1000", "surface": "Turf", "rail_config": "C+3", "distance": 1000,
+                "going_zh": "好地", "race_class_zh": "第四班", "field_size": 14,
+                "top4": [14, 13, 12, 11], "finishers": res_r1["finishers"], "dividends": {},
+                "winner_draw": 14, "winner_early_pos": 1, "top3_avg_draw_pct": 0.92, "top3_avg_early_pct": 0.25,
+                "sectional_synced": False, "fetched_at": "2026-12-20T05:00:00Z",
+            })
+            st.upsert_official_result({
+                "meeting_date": "2026-12-20", "venue": "ST", "race_no": 2,
+                "race_name_zh": "轉彎1400", "surface": "Turf", "rail_config": "C+3", "distance": 1400,
+                "going_zh": "好地", "race_class_zh": "第四班", "field_size": 14,
+                "top4": [1, 2, 3, 4], "finishers": [], "dividends": {},
+                "winner_draw": 1, "winner_early_pos": 2, "top3_avg_draw_pct": 0.10, "top3_avg_early_pct": 0.30,
+                "sectional_synced": False, "fetched_at": "2026-12-20T05:30:00Z",
+            })
+            bias = st.get_empirical_track_bias_stats("2026-12-20", "ST")
+            self.assertEqual(bias["Turf_Straight"]["today_n"], 1)
+            self.assertEqual(bias["Turf"]["today_n"], 1)
+            self.assertLess(bias["Turf_Straight"]["theta_rail"], 0.0)   # outer rail favored
+            self.assertGreater(bias["Turf"]["theta_rail"], 0.0)         # inner rail favored
+
+        # Exact Stage-1 additive identity holds when intraday form is applied
+        ev = evaluate_meeting(self.raw, self.cfg, finished_results=[res_r1])
+        self.assertEqual(ev["intraday_form"]["finished_races"], 1)
+        for race in ev["races"]:
+            for r in race["runners"]:
+                total = round(100.0 + sum(r["stage1_components"].values()), 2)
+                self.assertAlmostEqual(r["ih_index_v1"], total, places=2)
+
 
 
 @unittest.skipUnless(HAS_HTTPX, "httpx not installed; HTTP API tests run via live server verification")

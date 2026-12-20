@@ -37,57 +37,72 @@ interface SnapshotRow {
 }
 
 export async function listLedger(db: D1Database) {
-  const { results } = await db
-    .prepare("SELECT * FROM t2m_audit_ledger ORDER BY id DESC")
-    .all<LedgerRow>();
+  try {
+    const { results } = await db
+      .prepare("SELECT * FROM t2m_audit_ledger ORDER BY id DESC")
+      .all<LedgerRow>();
 
-  let settledStake = 0;
-  let settledPnl = 0;
-  let lockedStake = 0;
+    let settledStake = 0;
+    let settledPnl = 0;
+    let lockedStake = 0;
 
-  const entries = (results || []).map((r) => {
-    const tickets = JSON.parse(r.tickets_json) as PortfolioTicket[];
-    const top4 = r.result_top4_json ? (JSON.parse(r.result_top4_json) as number[]) : null;
-    if (r.status === "SETTLED") {
-      settledStake += Number(r.total_stake_hkd);
-      settledPnl += Number(r.pnl_hkd ?? 0);
-    } else {
-      lockedStake += Number(r.total_stake_hkd);
-    }
+    const entries = (results || []).map((r) => {
+      const tickets = JSON.parse(r.tickets_json) as PortfolioTicket[];
+      const top4 = r.result_top4_json ? (JSON.parse(r.result_top4_json) as number[]) : null;
+      if (r.status === "SETTLED") {
+        settledStake += Number(r.total_stake_hkd);
+        settledPnl += Number(r.pnl_hkd ?? 0);
+      } else {
+        lockedStake += Number(r.total_stake_hkd);
+      }
+      return {
+        id: r.id,
+        meeting_date: r.meeting_date,
+        race_no: r.race_no,
+        race_name_zh: r.race_name_zh,
+        race_name_en: r.race_name_en,
+        locked_at: r.locked_at,
+        execution_mode: r.execution_mode,
+        alpha_used: r.alpha_used,
+        strategy_type: r.strategy_type,
+        tickets,
+        total_stake_hkd: r.total_stake_hkd,
+        avg_ev: r.avg_ev,
+        status: r.status,
+        result_top4: top4,
+        payout_hkd: r.payout_hkd,
+        pnl_hkd: r.pnl_hkd,
+        settled_at: r.settled_at,
+      };
+    });
+
     return {
-      id: r.id,
-      meeting_date: r.meeting_date,
-      race_no: r.race_no,
-      race_name_zh: r.race_name_zh,
-      race_name_en: r.race_name_en,
-      locked_at: r.locked_at,
-      execution_mode: r.execution_mode,
-      alpha_used: r.alpha_used,
-      strategy_type: r.strategy_type,
-      tickets,
-      total_stake_hkd: r.total_stake_hkd,
-      avg_ev: r.avg_ev,
-      status: r.status,
-      result_top4: top4,
-      payout_hkd: r.payout_hkd,
-      pnl_hkd: r.pnl_hkd,
-      settled_at: r.settled_at,
+      summary: {
+        total_entries: entries.length,
+        locked_count: entries.filter((e) => e.status === "LOCKED").length,
+        settled_count: entries.filter((e) => e.status === "SETTLED").length,
+        locked_stake_hkd: Math.round(lockedStake),
+        settled_stake_hkd: Math.round(settledStake),
+        settled_pnl_hkd: Math.round(settledPnl),
+        settled_roi_pct:
+          settledStake > 0 ? Math.round((settledPnl / settledStake) * 10000) / 100 : 0,
+      },
+      entries,
     };
-  });
-
-  return {
-    summary: {
-      total_entries: entries.length,
-      locked_count: entries.filter((e) => e.status === "LOCKED").length,
-      settled_count: entries.filter((e) => e.status === "SETTLED").length,
-      locked_stake_hkd: Math.round(lockedStake),
-      settled_stake_hkd: Math.round(settledStake),
-      settled_pnl_hkd: Math.round(settledPnl),
-      settled_roi_pct:
-        settledStake > 0 ? Math.round((settledPnl / settledStake) * 10000) / 100 : 0,
-    },
-    entries,
-  };
+  } catch {
+    return {
+      summary: {
+        total_entries: 0,
+        locked_count: 0,
+        settled_count: 0,
+        locked_stake_hkd: 0,
+        settled_stake_hkd: 0,
+        settled_pnl_hkd: 0,
+        settled_roi_pct: 0,
+      },
+      entries: [],
+    };
+  }
 }
 
 export async function insertT2mLock(
@@ -195,20 +210,24 @@ export async function settleT2mLock(db: D1Database, lockId: number, top4: number
 }
 
 export async function getOverlays(db: D1Database): Promise<OverlayMap> {
-  const { results } = await db.prepare("SELECT * FROM custom_overlays").all<OverlayRow>();
-  const out: OverlayMap = {};
-  for (const r of results || []) {
-    const ov: { tote_odds?: number; aus_odds?: number; base_form_vs_par?: number } = {};
-    if (r.tote_odds !== null && r.tote_odds !== undefined) ov.tote_odds = Number(r.tote_odds);
-    if (r.aus_odds !== null && r.aus_odds !== undefined) ov.aus_odds = Number(r.aus_odds);
-    if (r.base_form_vs_par !== null && r.base_form_vs_par !== undefined) {
-      ov.base_form_vs_par = Number(r.base_form_vs_par);
+  try {
+    const { results } = await db.prepare("SELECT * FROM custom_overlays").all<OverlayRow>();
+    const out: OverlayMap = {};
+    for (const r of results || []) {
+      const ov: { tote_odds?: number; aus_odds?: number; base_form_vs_par?: number } = {};
+      if (r.tote_odds !== null && r.tote_odds !== undefined) ov.tote_odds = Number(r.tote_odds);
+      if (r.aus_odds !== null && r.aus_odds !== undefined) ov.aus_odds = Number(r.aus_odds);
+      if (r.base_form_vs_par !== null && r.base_form_vs_par !== undefined) {
+        ov.base_form_vs_par = Number(r.base_form_vs_par);
+      }
+      if (Object.keys(ov).length > 0) {
+        out[`${r.race_no}:${r.horse_no}`] = ov;
+      }
     }
-    if (Object.keys(ov).length > 0) {
-      out[`${r.race_no}:${r.horse_no}`] = ov;
-    }
+    return out;
+  } catch {
+    return {};
   }
-  return out;
 }
 
 export async function upsertOverlays(
@@ -283,64 +302,71 @@ export async function getRaceSnapshots(
   meetingDate: string,
   raceNo: number,
 ): Promise<Record<number, SnapshotPoint[]>> {
-  const { results } = await db
-    .prepare(
-      `SELECT horse_no, captured_at, hk_odds, pla_odds, aus_odds
-       FROM odds_snapshots
-       WHERE meeting_date = ? AND race_no = ?
-       ORDER BY id ASC`,
-    )
-    .bind(meetingDate, raceNo)
-    .all<SnapshotRow>();
+  try {
+    const { results } = await db
+      .prepare(
+        `SELECT horse_no, captured_at, hk_odds, pla_odds, aus_odds
+         FROM odds_snapshots
+         WHERE meeting_date = ? AND race_no = ?
+         ORDER BY id DESC
+         LIMIT 260`,
+      )
+      .bind(meetingDate, raceNo)
+      .all<SnapshotRow>();
 
-  const out: Record<number, SnapshotPoint[]> = {};
-  for (const r of results || []) {
-    if (r.hk_odds === null) continue;
-    const arr = out[r.horse_no] || [];
-    arr.push({
-      time: r.captured_at,
-      hk_odds: r.hk_odds,
-      pla_odds: r.pla_odds,
-      aus_odds: r.aus_odds,
-    });
-    out[r.horse_no] = arr.slice(-18);
+    const out: Record<number, SnapshotPoint[]> = {};
+    const rows = (results || []).slice().reverse();
+    for (const r of rows) {
+      if (r.hk_odds === null) continue;
+      const arr = out[r.horse_no] || [];
+      arr.push({
+        time: r.captured_at,
+        hk_odds: r.hk_odds,
+        pla_odds: r.pla_odds,
+        aus_odds: r.aus_odds,
+      });
+      out[r.horse_no] = arr.slice(-18);
+    }
+    return out;
+  } catch {
+    return {};
   }
-  return out;
 }
 
 export async function getMeetingSnapshots(
   db: D1Database,
   meetingDate: string,
 ): Promise<Record<string, SnapshotPoint[]>> {
-  const { results } = await db
-    .prepare(
-      `SELECT race_no, horse_no, captured_at, hk_odds, pla_odds, aus_odds
-       FROM (
-         SELECT race_no, horse_no, captured_at, hk_odds, pla_odds, aus_odds, id,
-                ROW_NUMBER() OVER (PARTITION BY race_no, horse_no ORDER BY id DESC) AS rn
+  try {
+    const { results } = await db
+      .prepare(
+        `SELECT race_no, horse_no, captured_at, hk_odds, pla_odds, aus_odds
          FROM odds_snapshots
          WHERE meeting_date = ?
-       )
-       WHERE rn <= 18
-       ORDER BY id ASC`,
-    )
-    .bind(meetingDate)
-    .all<SnapshotRow & { race_no: number }>();
+         ORDER BY id DESC
+         LIMIT 1800`,
+      )
+      .bind(meetingDate)
+      .all<SnapshotRow & { race_no: number }>();
 
-  const out: Record<string, SnapshotPoint[]> = {};
-  for (const r of results || []) {
-    if (r.hk_odds === null) continue;
-    const key = `${r.race_no}:${r.horse_no}`;
-    const arr = out[key] || [];
-    arr.push({
-      time: r.captured_at,
-      hk_odds: r.hk_odds,
-      pla_odds: r.pla_odds,
-      aus_odds: r.aus_odds,
-    });
-    out[key] = arr;
+    const out: Record<string, SnapshotPoint[]> = {};
+    const rows = (results || []).slice().reverse();
+    for (const r of rows) {
+      if (r.hk_odds === null) continue;
+      const key = `${r.race_no}:${r.horse_no}`;
+      const arr = out[key] || [];
+      arr.push({
+        time: r.captured_at,
+        hk_odds: r.hk_odds,
+        pla_odds: r.pla_odds,
+        aus_odds: r.aus_odds,
+      });
+      out[key] = arr.slice(-18);
+    }
+    return out;
+  } catch {
+    return {};
   }
-  return out;
 }
 
 export interface HorseAdvancedRow {
@@ -1468,3 +1494,50 @@ export async function autoSettleLedgerByRace(
   }
 }
 
+export async function isD1Available(db: D1Database): Promise<boolean> {
+  try {
+    // Must read at least 1 row so Cloudflare D1's daily row-read quota (code 7500) is detected accurately.
+    await db.prepare("SELECT race_no FROM race_official_results LIMIT 1").first();
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export async function getHistoricalBiasRows(
+  db: D1Database,
+  meetingDate: string,
+  venue: string,
+): Promise<
+  Array<{
+    meeting_date: string;
+    venue: string;
+    surface: string;
+    distance: number | null;
+    top3_avg_draw_pct: number | null;
+    top3_avg_early_pct: number | null;
+  }>
+> {
+  try {
+    const { results } = await db
+      .prepare(
+        `SELECT meeting_date, venue, surface, distance, top3_avg_draw_pct, top3_avg_early_pct
+         FROM race_official_results
+         WHERE venue = ? AND meeting_date < ? AND top3_avg_draw_pct IS NOT NULL
+         ORDER BY meeting_date DESC
+         LIMIT 120`,
+      )
+      .bind(venue, meetingDate)
+      .all<{
+        meeting_date: string;
+        venue: string;
+        surface: string;
+        distance: number | null;
+        top3_avg_draw_pct: number | null;
+        top3_avg_early_pct: number | null;
+      }>();
+    return results || [];
+  } catch {
+    return [];
+  }
+}
