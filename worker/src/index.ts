@@ -111,6 +111,7 @@ function parseConfig(url: URL): MeetingConfig {
     kelly_fraction_mult: num("kelly", 0.25, 0.05, 1.0),
     rebate_active: url.searchParams.get("rebate") === "true",
     min_ev: num("min_ev", 1.06, 1.0, 1.35),
+    exclude_purton_chadwick: url.searchParams.get("exclude_pc") === "true",
     intraday_bias: {
       Turf: {
         theta_rail: num("turf_rail", 0, -1, 1),
@@ -140,6 +141,7 @@ function parseConfigFromBody(body: Record<string, unknown>): MeetingConfig {
     kelly_fraction_mult: num("kelly", 0.25, 0.05, 1.0),
     rebate_active: Boolean(body.rebate),
     min_ev: num("min_ev", 1.06, 1.0, 1.35),
+    exclude_purton_chadwick: Boolean(body.exclude_pc ?? body.exclude_purton_chadwick),
     intraday_bias: {
       Turf: {
         theta_rail: num("turf_rail", 0, -1, 1),
@@ -1237,21 +1239,38 @@ export default {
               timestamp: new Date().toISOString(),
             });
           }
-          const summary = await runLifecycleTick(env.DB, meeting, Date.now(), 6);
-          await invalidateDbStateCache(meeting.meeting_date, meeting.venue);
-          if (
-            summary.locked_races.length > 0 ||
-            summary.results_captured.length > 0 ||
-            summary.sectionals_synced.length > 0
-          ) {
-            ctx.waitUntil(caches.default.delete(new Request(RAW_MEETING_CACHE_URL)));
+          try {
+            const summary = await runLifecycleTick(env.DB, meeting, Date.now(), 6);
+            await invalidateDbStateCache(meeting.meeting_date, meeting.venue);
+            if (
+              summary.locked_races.length > 0 ||
+              summary.results_captured.length > 0 ||
+              summary.sectionals_synced.length > 0
+            ) {
+              ctx.waitUntil(caches.default.delete(new Request(RAW_MEETING_CACHE_URL)));
+            }
+            return jsonResponse({
+              ok: true,
+              action: "sync_lifecycle",
+              ...summary,
+              timestamp: new Date().toISOString(),
+            });
+          } catch (err) {
+            const edgeState = await getCachedMeetingDbState(env, ctx, meeting, true);
+            return jsonResponse({
+              ok: true,
+              action: "sync_lifecycle",
+              mode: "edge_fallback",
+              d1_error: String(err).slice(0, 160),
+              meeting_date: meeting.meeting_date,
+              venue: meeting.venue,
+              finished: Object.keys(edgeState.resultsMap).length,
+              locked: Object.keys(edgeState.locksMap).length,
+              empirical_bias: edgeState.empBias,
+              intraday_form: edgeState.intradayForm,
+              timestamp: new Date().toISOString(),
+            });
           }
-          return jsonResponse({
-            ok: true,
-            action: "sync_lifecycle",
-            ...summary,
-            timestamp: new Date().toISOString(),
-          });
         }
 
         const lockMatch = path.match(/^\/api\/admin\/lock-t2m\/(\d+)$/);

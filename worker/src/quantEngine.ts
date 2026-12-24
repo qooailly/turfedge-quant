@@ -1,4 +1,5 @@
 import {
+  DrawCliffInfo,
   EmpiricalBiasSummary,
   IntradayConnectionStat,
   IntradayFormSummary,
@@ -6,9 +7,11 @@ import {
   OfficialRaceResult,
   OverlayMap,
   PortfolioTicket,
+  RaceSixDSummary,
   RawMeeting,
   RawRace,
   RawRunner,
+  RunnerSixD,
 } from "./types";
 
 const STERN_L2 = 0.81;
@@ -179,6 +182,9 @@ interface ScoredRunner extends RawRunner {
     static_spatial: number;
     live_rail_adj: number;
     live_pace_adj: number;
+    jockey_form_adj?: number;
+    trainer_form_adj?: number;
+    track_bucket?: string;
   };
   ih_index_v1: number;
   p_model: number;
@@ -212,6 +218,7 @@ interface ScoredRunner extends RawRunner {
   tags: string[];
   kelly_fraction: number;
   stake_hkd: number;
+  six_d?: RunnerSixD;
 }
 
 function computeDecayingStern(pList: number[]) {
@@ -629,6 +636,609 @@ function computeCausalIntradayForm(
   };
 }
 
+function parseLast6Positions(last6: string): number[] {
+  if (!last6) return [];
+  const tokens = String(last6)
+    .toUpperCase()
+    .split(/[/\s,;-]+/)
+    .map((tok) => tok.trim())
+    .filter(Boolean);
+  const out: number[] = [];
+  for (const tok of tokens) {
+    if (/^\d+$/.test(tok)) {
+      const n = parseInt(tok, 10);
+      if (n >= 1 && n <= 16) out.push(n);
+    } else if (tok === "PU" || tok === "UR" || tok === "FE" || tok === "DNF") {
+      out.push(12);
+    }
+  }
+  return out;
+}
+
+function medianNum(vals: number[], fallback: number): number {
+  if (!vals.length) return fallback;
+  const s = [...vals].sort((a, b) => a - b);
+  const mid = Math.floor(s.length / 2);
+  return s.length % 2 === 1 ? s[mid] : (s[mid - 1] + s[mid]) / 2;
+}
+
+export function detectDrawCliff(
+  finishedResults: OfficialRaceResult[] | undefined,
+  beforeRaceNo: number,
+  trackBucket: string,
+): DrawCliffInfo {
+  const none: DrawCliffInfo = {
+    status: "NONE",
+    streak: 0,
+    bucket: trackBucket,
+    penalty_pts: 0,
+    note_zh: "無明顯檔位斷層",
+    note_en: "No draw cliff detected",
+  };
+  if (!finishedResults || finishedResults.length === 0) return none;
+
+  const eligible = finishedResults
+    .filter((res) => {
+      if (res.race_no >= beforeRaceNo) return false;
+      const isStr =
+        (res.venue || "").toUpperCase() === "ST" &&
+        res.surface === "Turf" &&
+        Number(res.distance) === 1000;
+      const bucket = isStr ? "Turf_Straight" : res.surface;
+      if (bucket !== trackBucket) return false;
+      const valid = (res.finishers || []).filter((f) => f.pos !== null && f.pos >= 1);
+      return valid.length >= 6;
+    })
+    .sort((a, b) => a.race_no - b.race_no);
+
+  if (eligible.length < 2) return none;
+
+  let innerShutout = 0;
+  for (let i = eligible.length - 1; i >= 0; i--) {
+    const valid = (eligible[i].finishers || []).filter((f) => f.pos !== null && f.pos >= 1);
+    const hasInnerRunner = valid.some((f) => f.draw !== null && f.draw >= 1 && f.draw <= 3);
+    if (!hasInnerRunner) continue;
+    const top3 = valid.filter((f) => (f.pos as number) <= 3);
+    const innerHit = top3.some((f) => f.draw !== null && f.draw >= 1 && f.draw <= 3);
+    if (!innerHit) innerShutout++;
+    else break;
+  }
+
+  let outerShutout = 0;
+  for (let i = eligible.length - 1; i >= 0; i--) {
+    const valid = (eligible[i].finishers || []).filter((f) => f.pos !== null && f.pos >= 1);
+    const hasOuterRunner = valid.some((f) => f.draw !== null && f.draw >= 9);
+    if (!hasOuterRunner) continue;
+    const top3 = valid.filter((f) => (f.pos as number) <= 3);
+    const outerHit = top3.some((f) => f.draw !== null && f.draw >= 9);
+    if (!outerHit) outerShutout++;
+    else break;
+  }
+
+  if (innerShutout >= 2) {
+    return {
+      status: "INNER_DEAD",
+      streak: innerShutout,
+      bucket: trackBucket,
+      penalty_pts: -1.75,
+      note_zh: `連續 ${innerShutout} 場 1–3 檔斷層全滅（強制扣 1.75 分並剔出膽位）`,
+      note_en: `${innerShutout}-race inner-draw (1-3) shutout cliff (-1.75 pts, banker excluded)`,
+    };
+  }
+  if (outerShutout >= 2) {
+    return {
+      status: "OUTER_DEAD",
+      streak: outerShutout,
+      bucket: trackBucket,
+      penalty_pts: -1.75,
+      note_zh: `連續 ${outerShutout} 場外檔（9+ 檔）斷層全滅（強制扣 1.75 分並剔出膽位）`,
+      note_en: `${outerShutout}-race outer-draw (9+) shutout cliff (-1.75 pts, banker excluded)`,
+    };
+  }
+  return none;
+}
+
+function posScoreValue(pos: number): number {
+  if (pos === 1) return 1.0;
+  if (pos === 2) return 0.82;
+  if (pos === 3) return 0.68;
+  if (pos === 4) return 0.52;
+  if (pos === 5) return 0.38;
+  if (pos === 6) return 0.28;
+  if (pos <= 9) return 0.15;
+  return 0.02;
+}
+
+function isFrontStyle(grp: string): boolean {
+  return grp === "Lead" || grp === "Stalk";
+}
+
+function isPurtonOrChadwick(r: ScoredRunner): boolean {
+  const jz = r.jockey_zh || "";
+  const je = r.jockey || "";
+  return (
+    jz.includes("潘頓") ||
+    jz.includes("蔡明紹") ||
+    /purton|chadwick/i.test(je)
+  );
+}
+
+function evaluateRaceSixD(
+  stage1: ScoredRunner[],
+  rawRace: RawRace,
+  telemetry: RawMeeting["telemetry"],
+  isStraight: boolean,
+  drawCliff: DrawCliffInfo,
+  config: MeetingConfig,
+): RaceSixDSummary {
+  const fieldSize = Math.max(stage1.length, 1);
+  const medRtg = medianNum(
+    stage1.map((r) => r.official_rating).filter((x) => x > 0),
+    52,
+  );
+  const medWt = medianNum(
+    stage1.map((r) => r.wt).filter((x) => x > 0),
+    125,
+  );
+  const frontCnt = stage1.reduce(
+    (acc, r) => acc + (r.style_group === "Lead" ? 1 : r.style_group === "Stalk" ? 0.5 : 0),
+    0,
+  );
+  const paceEnv = frontCnt <= 2.2 ? "SLOW" : frontCnt >= 4.2 ? "FAST" : "NORMAL";
+  const windRegime = telemetry?.wind_regime ?? "CALM";
+  const windKph = telemetry?.wind_kph ?? rawRace.wind_kph ?? 0;
+  const humidityPct = telemetry?.humidity_pct ?? null;
+
+  // === STAGE 1 (STRICTLY BLIND): ZERO READS OF ODDS / p_public / p_final / EV ===
+  const blindItems = stage1.map((r) => {
+    const positions = parseLast6Positions(r.last_6_runs);
+    const recent3 = positions.slice(-3).reverse(); // most recent first
+    let formRatio = 0.32;
+    if (recent3.length === 1) {
+      formRatio = posScoreValue(recent3[0]);
+    } else if (recent3.length === 2) {
+      formRatio = 0.62 * posScoreValue(recent3[0]) + 0.38 * posScoreValue(recent3[1]);
+    } else if (recent3.length >= 3) {
+      formRatio =
+        0.5 * posScoreValue(recent3[0]) +
+        0.3 * posScoreValue(recent3[1]) +
+        0.2 * posScoreValue(recent3[2]);
+    }
+    const rtgPart = clamp(((r.official_rating || medRtg) - medRtg) * 0.045, -0.4, 0.55);
+    const basePart = clamp(r.stage1_components.base_form_vs_par * 0.14, -0.5, 0.7);
+    const rtgDrop = (r.rating_delta || 0) < 0 ? 0.15 : 0;
+    const d1 = roundTo(clamp(0.45 + formRatio * 1.45 + rtgPart + basePart + rtgDrop, 0, 3), 2);
+
+    // D2: Pace + Empirical/Static Track + HKO Wind/Humidity + Draw Cliff
+    let d2Raw = 1.45;
+    if (paceEnv === "SLOW") {
+      d2Raw +=
+        r.style_group === "Lead"
+          ? 0.45
+          : r.style_group === "Stalk"
+          ? 0.25
+          : r.style_group === "Mid"
+          ? -0.05
+          : -0.35;
+    } else if (paceEnv === "FAST") {
+      d2Raw +=
+        r.style_group === "Closer"
+          ? 0.4
+          : r.style_group === "Mid"
+          ? 0.15
+          : r.style_group === "Stalk"
+          ? -0.05
+          : -0.35;
+    } else {
+      d2Raw +=
+        r.style_group === "Stalk" ? 0.15 : r.style_group === "Lead" ? 0.1 : r.style_group === "Mid" ? 0.05 : 0;
+    }
+    d2Raw += clamp(
+      (r.intraday_adj_breakdown.live_rail_adj + r.intraday_adj_breakdown.live_pace_adj) * 0.35,
+      -0.75,
+      0.75,
+    );
+    d2Raw += clamp(r.intraday_adj_breakdown.static_spatial * 0.15, -0.3, 0.3);
+    if (rawRace.surface === "Turf" && windKph >= 8) {
+      if (windRegime === "HEADWIND") {
+        d2Raw += r.style_group === "Closer" ? 0.25 : r.style_group === "Mid" ? 0.1 : r.style_group === "Lead" ? -0.25 : 0;
+      } else if (windRegime === "TAILWIND") {
+        d2Raw += r.style_group === "Lead" ? 0.25 : r.style_group === "Stalk" ? 0.12 : r.style_group === "Closer" ? -0.2 : 0;
+      } else if (windRegime === "CROSSWIND") {
+        d2Raw += r.draw >= 1 && r.draw <= 4 ? 0.08 : -0.08;
+      }
+    }
+    const heavyStayerWetPenalty =
+      humidityPct !== null &&
+      humidityPct >= 80 &&
+      rawRace.distance >= 1600 &&
+      (r.horse_weight || 0) >= 1150;
+    if (heavyStayerWetPenalty) d2Raw -= 0.3;
+
+    const antiBiasExcluded =
+      (drawCliff.status === "INNER_DEAD" && r.draw >= 1 && r.draw <= 3) ||
+      (drawCliff.status === "OUTER_DEAD" && r.draw >= 9);
+    if (antiBiasExcluded) d2Raw += drawCliff.penalty_pts;
+    const d2 = roundTo(clamp(d2Raw, 0, 3), 2);
+
+    // D3: Trial / Trackwork / Gear / Conditional Body Weight
+    let d3Raw = 0.85;
+    const btPosMatch = String(r.advanced_profile?.bt_pos ?? "").match(/^(\d+)/);
+    if (btPosMatch) {
+      const btPos = parseInt(btPosMatch[1], 10);
+      if (btPos === 1) d3Raw += 0.42;
+      else if (btPos === 2) d3Raw += 0.28;
+      else if (btPos === 3) d3Raw += 0.18;
+      else if (btPos <= 5) d3Raw += 0.08;
+    }
+    const gearStr = r.gear || "";
+    if (/(B1|CP1|V1|BO1)/.test(gearStr)) d3Raw += 0.25;
+    else if (/(B2|CP2|V2)/.test(gearStr)) d3Raw += 0.12;
+    else if (/(B-|CP-|V-)/.test(gearStr)) d3Raw += 0.08;
+
+    const days = r.days_since_last_run;
+    if (days >= 14 && days <= 35) d3Raw += 0.22;
+    else if (days > 35 && days <= 60) d3Raw += 0.06;
+    else if (days > 90) d3Raw -= 0.3;
+    else if (days === 0) d3Raw -= 0.15;
+
+    const last2DoubleDigit =
+      positions.length >= 2 &&
+      positions[positions.length - 1] >= 10 &&
+      positions[positions.length - 2] >= 10;
+    const lastTop4 = positions.length >= 1 && positions[positions.length - 1] <= 4;
+    let weightSignal: RunnerSixD["weight_signal"] = "NORMAL";
+    if (r.body_weight_delta <= -20 && last2DoubleDigit) {
+      weightSignal = "HEALTH_DROP";
+      d3Raw -= 0.55;
+    } else if (r.body_weight_delta <= -20 && lastTop4) {
+      weightSignal = "TRIMMED_FIT";
+      d3Raw += 0.12;
+    } else if (r.body_weight_delta >= 25) {
+      d3Raw -= 0.12;
+    }
+    if (r.vet_summary.epistaxis_prior) d3Raw -= 0.45;
+    else if (r.vet_summary.ihr_within_180d) d3Raw -= 0.25;
+    d3Raw += clamp(r.drafting_incident_adj * 0.15, -0.15, 0.25);
+    const d3 = roundTo(clamp(d3Raw, 0, 2), 2);
+
+    // D4: Jockey/Trainer Combination & Causal Intraday O/E Form
+    const jFormAdj = r.intraday_adj_breakdown.jockey_form_adj ?? 0;
+    const tFormAdj = r.intraday_adj_breakdown.trainer_form_adj ?? 0;
+    const d4Base = 0.85 + clamp(r.connection_surface_delta * 0.28, -0.35, 0.65);
+    const d4Form = clamp((jFormAdj + tFormAdj) * 0.45, -0.55, 0.65);
+    const claimBonus = r.claim_lbs >= 7 ? 0.18 : r.claim_lbs >= 5 ? 0.12 : r.claim_lbs >= 2 ? 0.06 : 0;
+    const d4 = roundTo(clamp(d4Base + d4Form + claimBonus, 0, 2), 2);
+
+    // D5: Going + Distance / Surface Affinity
+    const d5 = roundTo(
+      clamp(
+        0.5 +
+          clamp(
+            (r.resid_dist + r.resid_surface + r.orthogonal_residuals.resid_going) * 0.16,
+            -0.45,
+            0.48,
+          ),
+        0,
+        1,
+      ),
+      2,
+    );
+
+    // D6: Weight + Draw
+    const normDraw = (r.draw - 1) / Math.max(fieldSize - 1, 1);
+    const wtAdv = clamp((medWt - (r.wt || medWt)) * 0.025, -0.22, 0.22);
+    const drawAdv = isStraight ? (normDraw - 0.35) * 0.4 : (0.48 - normDraw) * 0.42;
+    const d6 = roundTo(clamp(0.5 + wtAdv + drawAdv, 0, 1), 2);
+
+    const total12 = roundTo(d1 + d2 + d3 + d4 + d5 + d6, 2);
+    const qualTier: RunnerSixD["qual_tier"] =
+      total12 >= 7.5 && d1 >= 1.5 ? "HIGH" : total12 >= 5.5 ? "MEDIUM" : "LOW";
+
+    const evParts: string[] = [
+      `近績${d1.toFixed(1)}`,
+      `步跑${d2.toFixed(1)}${antiBiasExcluded ? "(斷層扣分)" : ""}`,
+      `狀態${d3.toFixed(1)}${weightSignal === "HEALTH_DROP" ? "(暴跌警)" : weightSignal === "TRIMMED_FIT" ? "(收身)" : ""}`,
+      `騎練${d4.toFixed(1)}`,
+      `地途${d5.toFixed(1)}`,
+      `磅檔${d6.toFixed(1)}`,
+    ];
+    if (heavyStayerWetPenalty) evParts.push("高濕重磅長途");
+
+    return {
+      r,
+      dims: {
+        form_class: d1,
+        pace_track_weather: d2,
+        trial_gear_fitness: d3,
+        jockey_trainer: d4,
+        going_distance: d5,
+        weight_draw: d6,
+      },
+      total_12: total12,
+      qual_tier: qualTier,
+      anti_bias_excluded: antiBiasExcluded,
+      weight_signal: weightSignal,
+      evidence_zh: evParts.join(" · "),
+    };
+  });
+
+  // Sort strictly by blind 6D score (NO odds!)
+  const blindOrdered = [...blindItems].sort((a, b) => {
+    if (Math.abs(b.total_12 - a.total_12) > 1e-6) return b.total_12 - a.total_12;
+    if (Math.abs(b.dims.form_class - a.dims.form_class) > 1e-6) return b.dims.form_class - a.dims.form_class;
+    if (Math.abs(b.dims.pace_track_weather - a.dims.pace_track_weather) > 1e-6) {
+      return b.dims.pace_track_weather - a.dims.pace_track_weather;
+    }
+    return a.r.horse_no - b.r.horse_no;
+  });
+
+  const blindRankByNo = new Map<number, number>();
+  blindOrdered.forEach((it, idx) => blindRankByNo.set(it.r.horse_no, idx + 1));
+
+  // === STAGE 2 (POST-REVEAL): NEVER MODIFIES dims / total_12 / blind_rank ===
+  const strictReasons: string[] = [];
+  if (rawRace.surface === "AWT") strictReasons.push("全天候泥地");
+  if (rawRace.distance >= 1800) strictReasons.push("長途 ≥1800m");
+  if (/Class [12]|第一班|第二班|Group|分級/i.test(`${rawRace.class} ${rawRace.class_zh}`)) {
+    strictReasons.push("高班／分級賽");
+  }
+  if (/Griffin|新馬|Restricted|條件限制/i.test(`${rawRace.class} ${rawRace.class_zh}`)) {
+    strictReasons.push("新馬／條件限制");
+  }
+  const isStrictRace = strictReasons.length > 0;
+
+  const top1Score = blindOrdered[0]?.total_12 ?? 0;
+  const thirdScore = blindOrdered[2]?.total_12 ?? top1Score;
+  const fourthScore = blindOrdered[3]?.total_12 ?? thirdScore;
+  const marginGap13 = roundTo(top1Score - thirdScore, 2);
+  const marginGap14 = roundTo(top1Score - fourthScore, 2);
+  const marginTier: RaceSixDSummary["margin_tier"] =
+    marginGap13 >= 1.5 ? "ADVANTAGE" : marginGap14 <= 0.5 ? "TIGHT" : "BALANCED";
+
+  const modelEv = (u: ScoredRunner) => u.p_model * Math.max(u.tote_odds || 0, 1);
+  const viableValue = stage1.filter((u) => u.p_model >= 0.055 && u.tote_odds > 0 && u.tote_odds <= 45);
+  const valuePool = viableValue.length >= 5 ? viableValue : stage1;
+  const valueTop3Set = new Set(
+    [...valuePool]
+      .sort((a, b) => {
+        const diff = modelEv(b) - modelEv(a);
+        return Math.abs(diff) > 1e-4 ? diff : b.p_model - a.p_model;
+      })
+      .slice(0, 3)
+      .map((u) => u.horse_no),
+  );
+
+  const excludePc = Boolean(config.exclude_purton_chadwick);
+  const top1 = blindOrdered[0];
+  let opinionBankerNo: number | null = null;
+  let opinionReasonZh: string | null = null;
+  let officialBankerNo: number | null = null;
+
+  const passesQual = (it: (typeof blindOrdered)[number]) =>
+    isStrictRace ? it.qual_tier === "HIGH" : it.qual_tier !== "LOW";
+
+  if (top1) {
+    const top1Pc = excludePc && isPurtonOrChadwick(top1.r);
+    const top1Overheat = top1.r.tote_odds > 0 && top1.r.tote_odds <= 3.0;
+    if (top1Pc || top1.anti_bias_excluded || top1Overheat || !passesQual(top1)) {
+      opinionBankerNo = top1.r.horse_no;
+      opinionReasonZh = top1Pc
+        ? "香港盤騎師限制（潘頓／蔡明紹）"
+        : top1.anti_bias_excluded
+        ? "逆當日檔位斷層（強制剔出膽位）"
+        : top1Overheat
+        ? `獨贏 ${top1.r.tote_odds.toFixed(1)} 倍（≤3.0 過熱，唔作正式膽）`
+        : "嚴審賽事質素未過閘";
+
+      const promoted = blindOrdered
+        .slice(0, 4)
+        .find(
+          (it) =>
+            it.r.horse_no !== top1.r.horse_no &&
+            !it.anti_bias_excluded &&
+            !(excludePc && isPurtonOrChadwick(it.r)) &&
+            it.r.tote_odds > 3.0 &&
+            passesQual(it),
+        );
+      if (promoted) officialBankerNo = promoted.r.horse_no;
+    } else {
+      officialBankerNo = top1.r.horse_no;
+    }
+  }
+
+  const primaryItem =
+    blindOrdered.find((it) => it.r.horse_no === officialBankerNo) ??
+    blindOrdered.find((it) => it.r.horse_no === opinionBankerNo) ??
+    top1;
+
+  // Complementary knife from top 5 blind ranks (pace-side contrast bonus +0.35)
+  const knifeCands = blindOrdered
+    .slice(0, 5)
+    .filter(
+      (it) =>
+        it.r.horse_no !== officialBankerNo &&
+        it.r.horse_no !== opinionBankerNo &&
+        it.qual_tier !== "LOW",
+    );
+  const knifeFallback =
+    knifeCands.length > 0
+      ? knifeCands
+      : blindOrdered
+          .slice(0, 5)
+          .filter((it) => it.r.horse_no !== officialBankerNo && it.qual_tier !== "LOW");
+
+  let knifeNo: number | null = null;
+  let knifeComplementary = false;
+  if (knifeFallback.length > 0 && primaryItem) {
+    const rankedKnives = [...knifeFallback].sort((a, b) => {
+      const aComp = isFrontStyle(a.r.style_group) !== isFrontStyle(primaryItem.r.style_group);
+      const bComp = isFrontStyle(b.r.style_group) !== isFrontStyle(primaryItem.r.style_group);
+      const aScore = a.total_12 + (aComp ? 0.35 : 0) - (a.anti_bias_excluded ? 1.5 : 0);
+      const bScore = b.total_12 + (bComp ? 0.35 : 0) - (b.anti_bias_excluded ? 1.5 : 0);
+      return bScore - aScore;
+    });
+    knifeNo = rankedKnives[0].r.horse_no;
+    knifeComplementary =
+      isFrontStyle(rankedKnives[0].r.style_group) !== isFrontStyle(primaryItem.r.style_group);
+  }
+
+  const smartPlaceNos: number[] = [];
+  const dualResonanceNos: number[] = [];
+  const driftFlagsByNo = new Map<number, boolean>();
+
+  for (const it of blindOrdered) {
+    const r = it.r;
+    const br = blindRankByNo.get(r.horse_no) ?? 99;
+    const smartPlace =
+      r.tote_odds >= 6.0 &&
+      r.place_odds !== null &&
+      r.place_odds !== undefined &&
+      r.place_odds > 0 &&
+      r.place_odds <= 2.0;
+    const refOdds =
+      rawRace.pre_race_lock?.final_odds?.win?.[String(r.horse_no)] ||
+      r.t30_odds ||
+      r.open_odds ||
+      r.tote_odds;
+    const lateDrift5 =
+      config.mode !== "Mode A" && refOdds > 1.05 && r.tote_odds / refOdds > 1.0526;
+    const dualRes = br <= 3 && valueTop3Set.has(r.horse_no);
+
+    if (smartPlace) smartPlaceNos.push(r.horse_no);
+    if (dualRes) dualResonanceNos.push(r.horse_no);
+    driftFlagsByNo.set(r.horse_no, lateDrift5);
+
+    const role: RunnerSixD["six_d_role"] =
+      r.horse_no === officialBankerNo
+        ? "OFFICIAL_BANKER"
+        : r.horse_no === opinionBankerNo
+        ? "OPINION_BANKER"
+        : r.horse_no === knifeNo
+        ? "COMPLEMENTARY_KNIFE"
+        : smartPlace
+        ? "SMART_PLACE_LEG"
+        : br <= 3
+        ? "FOCUS3"
+        : "NONE";
+
+    r.six_d = {
+      dims: it.dims,
+      total_12: it.total_12,
+      blind_rank: br,
+      qual_tier: it.qual_tier,
+      anti_bias_excluded: it.anti_bias_excluded,
+      smart_place_flag: smartPlace,
+      late_drift_5pct: lateDrift5,
+      dual_resonance: dualRes,
+      six_d_role: role,
+      weight_signal: it.weight_signal,
+      evidence_zh: it.evidence_zh,
+    };
+  }
+
+  const stakeAnchor =
+    blindOrdered.find((it) => it.r.horse_no === officialBankerNo) ??
+    blindOrdered.find((it) => it.r.horse_no === knifeNo) ??
+    null;
+  const anchorOdds = stakeAnchor?.r.tote_odds ?? 0;
+  const overlayTier: RaceSixDSummary["overlay_tier"] =
+    marginGap13 >= 1.2 && anchorOdds >= 4.5
+      ? "HIGH"
+      : (marginGap14 <= 0.8 && anchorOdds >= 3.1 && anchorOdds <= 4.2) ||
+        (anchorOdds > 0 && anchorOdds <= 3.0)
+      ? "LOW"
+      : "MEDIUM";
+
+  const bankerDrift = officialBankerNo !== null && Boolean(driftFlagsByNo.get(officialBankerNo));
+  const knifeDrift = knifeNo !== null && Boolean(driftFlagsByNo.get(knifeNo));
+  let driftWarningZh: string | null = null;
+  if (bankerDrift || knifeDrift) {
+    const names: string[] = [];
+    if (bankerDrift) names.push(`正式膽 #${officialBankerNo}`);
+    if (knifeDrift) names.push(`刀 #${knifeNo}`);
+    driftWarningZh = `${names.join("、")} 回飛 >5%（減注唔換馬）`;
+  }
+
+  let structure: RaceSixDSummary["structure"] = "PASS";
+  let suggestedStake = 0;
+  if (!officialBankerNo && !knifeNo) {
+    structure = "PASS";
+    suggestedStake = 0;
+  } else if (marginTier === "TIGHT" && overlayTier === "LOW") {
+    structure = "PASS";
+    suggestedStake = 0;
+  } else if (officialBankerNo && knifeNo) {
+    if (marginTier === "TIGHT") {
+      structure = "knife";
+      suggestedStake = 20;
+    } else {
+      structure = "knife+banker";
+      suggestedStake = 40;
+    }
+  } else if (officialBankerNo) {
+    structure = "banker";
+    suggestedStake = 20;
+  } else {
+    structure = "knife";
+    suggestedStake = 20;
+  }
+
+  if (suggestedStake > 0 && (overlayTier === "LOW" || bankerDrift || knifeDrift)) {
+    suggestedStake = Math.max(10, Math.round((suggestedStake * 0.5) / 10) * 10);
+  }
+
+  const focus3Nos = blindOrdered.slice(0, 3).map((it) => it.r.horse_no);
+  let focus3WinnerHit: boolean | null = null;
+  let structureHoleZh: string | null = null;
+  const offTop4 = rawRace.official_result?.top4 ?? [];
+  if (offTop4.length > 0) {
+    const winnerNo = offTop4[0];
+    const top3Set = new Set(offTop4.slice(0, 3));
+    const top4Set = new Set(offTop4.slice(0, 4));
+    focus3WinnerHit = focus3Nos.includes(winnerNo);
+    const bankerItem = blindOrdered.find((it) => it.r.horse_no === officialBankerNo);
+    const bankerHit = officialBankerNo !== null && officialBankerNo === winnerNo;
+    const knifeHitTop3 = knifeNo !== null && top3Set.has(knifeNo);
+    const opinionTop3 = opinionBankerNo !== null && top3Set.has(opinionBankerNo);
+    if (!bankerHit && !knifeHitTop3) {
+      if (bankerItem?.anti_bias_excluded) {
+        structureHoleZh = "逆當日跑道偏差";
+      } else if (opinionTop3 && knifeNo !== null && !top4Set.has(knifeNo)) {
+        structureHoleZh = "意見膽中／入但次選飛";
+      } else if (marginTier === "TIGHT" && suggestedStake >= 40) {
+        structureHoleZh = "混戰場未縮注";
+      } else if (officialBankerNo !== null && top3Set.has(officialBankerNo) && knifeNo !== null && !top4Set.has(knifeNo)) {
+        structureHoleZh = "有膽冇腳";
+      } else if (!focus3WinnerHit) {
+        structureHoleZh = "Focus3 漏頭馬";
+      }
+    }
+  }
+
+  return {
+    margin_gap_1_3: marginGap13,
+    margin_gap_1_4: marginGap14,
+    margin_tier: marginTier,
+    overlay_tier: overlayTier,
+    structure,
+    suggested_stake_hkd: suggestedStake,
+    strict_gate_reasons_zh: strictReasons,
+    official_banker_no: officialBankerNo,
+    opinion_banker_no: opinionBankerNo,
+    opinion_reason_zh: opinionReasonZh,
+    knife_no: knifeNo,
+    knife_complementary: knifeComplementary,
+    smart_place_nos: smartPlaceNos,
+    dual_resonance_nos: dualResonanceNos,
+    focus3_nos: focus3Nos,
+    drift_warning_zh: driftWarningZh,
+    draw_cliff: drawCliff,
+    focus3_winner_hit: focus3WinnerHit,
+    structure_hole_zh: structureHoleZh,
+  };
+}
+
 export function evaluateMeeting(
   rawMeeting: RawMeeting,
   config: MeetingConfig,
@@ -661,6 +1271,7 @@ export function evaluateMeeting(
       finishedResults && finishedResults.length > 0
         ? computeCausalIntradayForm(finishedResults, rawRace.race_no)
         : null;
+    const drawCliff = detectDrawCliff(finishedResults, rawRace.race_no, trackBucket);
     const runnersCopy: RawRunner[] = rawRace.runners.map((r) => {
       const ov = overlays[`${rawRace.race_no}:${r.horse_no}`];
       if (!ov) return { ...r };
@@ -1160,6 +1771,15 @@ export function evaluateMeeting(
       delete r.p_final_exact;
     }
 
+    const sixDSummary = evaluateRaceSixD(
+      stage1,
+      rawRace,
+      rawMeeting.telemetry,
+      isStraight,
+      drawCliff,
+      config,
+    );
+
     return {
       race_no: rawRace.race_no,
       race_name: rawRace.race_name,
@@ -1317,6 +1937,7 @@ export function evaluateMeeting(
           pools,
         };
       })(),
+      six_d_summary: sixDSummary,
     };
   });
 
@@ -1389,6 +2010,8 @@ export function evaluateMeeting(
     p_top3: r.p_top3,
     expected_value: r.expected_value,
     is_faded_fav: r.tags.includes("FADED_FAV"),
+    draw: r.draw,
+    six_d_total: r.six_d?.total_12,
   });
 
   // Six Up (尾六場, 前兩名即過關)
@@ -1410,6 +2033,22 @@ export function evaluateMeeting(
     const pairHit = banker.horse_no === backup.horse_no ? banker.p_top2 : clamp(banker.p_top2 + backup.p_top2 - overlap, 0, 1);
     const isSingle = banker.p_top2 >= 0.44;
     const compactPicks = isSingle || banker.horse_no === backup.horse_no ? [banker.horse_no] : [banker.horse_no, backup.horse_no];
+
+    const bySixD = [...race.runners].sort(
+      (a, b) =>
+        (b.six_d?.total_12 ?? 0) - (a.six_d?.total_12 ?? 0) ||
+        (a.six_d?.blind_rank ?? 99) - (b.six_d?.blind_rank ?? 99),
+    );
+    const sd1 = bySixD[0];
+    const sd2 = bySixD[1] ?? sd1;
+    const sd1Idx = race.runners.findIndex((u) => u.horse_no === sd1.horse_no);
+    const sd2Idx = race.runners.findIndex((u) => u.horse_no === sd2.horse_no);
+    const sdOverlap = sd1Idx !== sd2Idx && qinM ? qinM[sd1Idx][sd2Idx] : 0;
+    const sdPairHit =
+      sd1.horse_no === sd2.horse_no
+        ? sd1.p_top2
+        : clamp(sd1.p_top2 + sd2.p_top2 - sdOverlap, 0, 1);
+
     return {
       leg_no: idx + 1,
       race_no: no,
@@ -1425,6 +2064,8 @@ export function evaluateMeeting(
       pair_top2_prob: roundTo(pairHit, 4),
       compact_pick_nos: compactPicks,
       compact_hit_prob: roundTo(compactPicks.length === 1 ? banker.p_top2 : pairHit, 4),
+      six_d_pair: [toPick(sd1), toPick(sd2)] as [ReturnType<typeof toPick>, ReturnType<typeof toPick>],
+      six_d_pair_top2_prob: roundTo(sdPairHit, 4),
     };
   });
   // Ensure compact mode narrows at least the 2 strongest legs on 4+ leg cards
@@ -1444,19 +2085,68 @@ export function evaluateMeeting(
   const stdCombos = sixUpLegs.reduce((acc, l) => acc * (l.banker.horse_no === l.backup.horse_no ? 1 : 2), 1);
   const stdFlexiTotal = Math.max(100, stdCombos * 2);
   const stdHit = sixUpLegs.reduce((acc, l) => acc * l.pair_top2_prob, 1);
+  const sixDCombos = sixUpLegs.reduce(
+    (acc, l) => acc * (l.six_d_pair[0].horse_no === l.six_d_pair[1].horse_no ? 1 : 2),
+    1,
+  );
+  const sixDFlexiTotal = Math.max(100, sixDCombos * 2);
+  const sixDHit = sixUpLegs.reduce((acc, l) => acc * l.six_d_pair_top2_prob, 1);
 
-  // Triple Trio (3T) — official legs, 1 Banker + 4 Legs per leg
-  const ttLegs = schedule.triple_trio.map((no, idx) => {
+  const buildTrioLegEnhanced = (no: number, legNo?: number) => {
     const race = raceMap.get(no)!;
     const byTop3 = [...race.runners].sort((a, b) => b.p_top3 - a.p_top3);
     const banker = byTop3[0];
-    const legRunners = byTop3.slice(1, Math.min(5, byTop3.length));
+    let legRunners = byTop3.slice(1, Math.min(5, byTop3.length));
+    const drawCliff = race.six_d_summary.draw_cliff;
+    const thetaRail = race.intraday_bias.theta_rail;
+    let antiStackNoteZh: string | null = null;
+
+    if (legRunners.length >= 1) {
+      const promoteLeg = (cand: (typeof byTop3)[number]) => {
+        const filtered = legRunners.filter((lr) => lr.horse_no !== cand.horse_no);
+        legRunners = [cand, ...filtered].slice(0, Math.min(4, Math.max(0, byTop3.length - 1)));
+      };
+      if (
+        (thetaRail <= -0.15 || drawCliff.status === "INNER_DEAD") &&
+        banker.draw <= 4 &&
+        legRunners[0].draw <= 4
+      ) {
+        const midOuter = byTop3.find((u) => u.horse_no !== banker.horse_no && u.draw >= 5);
+        if (midOuter) {
+          promoteLeg(midOuter);
+          antiStackNoteZh = "外檔偏差防疊：雙膽已納入中／外檔實力馬";
+        }
+      } else if (
+        thetaRail < 0.25 &&
+        banker.draw >= 1 &&
+        banker.draw <= 2 &&
+        legRunners[0].draw >= 1 &&
+        legRunners[0].draw <= 2
+      ) {
+        const nonInner = byTop3.find((u) => u.horse_no !== banker.horse_no && u.draw >= 4);
+        if (nonInner) {
+          promoteLeg(nonInner);
+          antiStackNoteZh = "防疊檔：未確認極利內欄，已避免 1–2 檔同作雙膽";
+        }
+      }
+    }
+
+    const smartCands = race.runners
+      .filter((u) => u.six_d?.smart_place_flag)
+      .sort((a, b) => (b.six_d?.total_12 ?? 0) - (a.six_d?.total_12 ?? 0));
+    const selectedSet = new Set([banker.horse_no, ...legRunners.map((lr) => lr.horse_no)]);
+    let smartPlaceIncluded = smartCands.some((sc) => selectedSet.has(sc.horse_no));
+    if (!smartPlaceIncluded && smartCands.length > 0 && legRunners.length >= 4) {
+      legRunners = [...legRunners.slice(0, legRunners.length - 1), smartCands[0]];
+      smartPlaceIncluded = true;
+    }
+
     const bIdx = race.runners.findIndex((u) => u.horse_no === banker.horse_no);
     const lIdxs = legRunners.map((lr) => race.runners.findIndex((u) => u.horse_no === lr.horse_no));
     const legHit = lIdxs.length >= 2 ? calcTrioHitProb(pFinalsByRace[no], bIdx, lIdxs) : 0;
-    const legCombos = lIdxs.length >= 2 ? (lIdxs.length * (lIdxs.length - 1)) / 2 : 0;
+    const combos = lIdxs.length >= 2 ? (lIdxs.length * (lIdxs.length - 1)) / 2 : 0;
     return {
-      leg_no: idx + 1,
+      ...(legNo !== undefined ? { leg_no: legNo } : {}),
       race_no: no,
       race_name_zh: race.race_name_zh,
       race_name: race.race_name,
@@ -1468,34 +2158,20 @@ export function evaluateMeeting(
       post_time_hkt: race.post_time_hkt,
       banker: toPick(banker),
       legs: legRunners.map(toPick),
-      combos: legCombos,
+      combos,
       trio_hit_prob: roundTo(legHit, 4),
+      anti_stack_note_zh: antiStackNoteZh,
+      smart_place_included: smartPlaceIncluded,
     };
-  });
+  };
+
+  // Triple Trio (3T) — official legs, 1 Banker + 4 Legs per leg (Anti-Stacking + Smart Place)
+  const ttLegs = schedule.triple_trio.map((no, idx) => buildTrioLegEnhanced(no, idx + 1));
   const ttTotalCombos = ttLegs.reduce((acc, l) => acc * Math.max(1, l.combos), 1);
   const ttJointHit = ttLegs.reduce((acc, l) => acc * l.trio_hit_prob, 1);
 
   // Double Trio (孖T)
-  const buildTrioLegQuick = (no: number) => {
-    const race = raceMap.get(no)!;
-    const byTop3 = [...race.runners].sort((a, b) => b.p_top3 - a.p_top3);
-    const banker = byTop3[0];
-    const legRunners = byTop3.slice(1, Math.min(5, byTop3.length));
-    const bIdx = race.runners.findIndex((u) => u.horse_no === banker.horse_no);
-    const lIdxs = legRunners.map((lr) => race.runners.findIndex((u) => u.horse_no === lr.horse_no));
-    const legHit = lIdxs.length >= 2 ? calcTrioHitProb(pFinalsByRace[no], bIdx, lIdxs) : 0;
-    const combos = lIdxs.length >= 2 ? (lIdxs.length * (lIdxs.length - 1)) / 2 : 0;
-    return {
-      race_no: no,
-      race_name_zh: race.race_name_zh,
-      distance: race.distance,
-      surface: race.surface,
-      banker: toPick(banker),
-      legs: legRunners.map(toPick),
-      combos,
-      trio_hit_prob: roundTo(legHit, 4),
-    };
-  };
+  const buildTrioLegQuick = (no: number) => buildTrioLegEnhanced(no);
   const dtItems = schedule.double_trio.map((pair, idx) => {
     const legs = pair.map(buildTrioLegQuick);
     const combos = legs.reduce((a, l) => a * Math.max(1, l.combos), 1);
@@ -1639,7 +2315,7 @@ export function evaluateMeeting(
     .slice(0, 10);
 
   return {
-    engine_version: "TurfEdge Quant v4.2 (Intraday Track + Jockey/Trainer O/E Form + Edge Resilience)",
+    engine_version: "TurfEdge Quant v5.0 (Dual Engine: 6D Blind 12pt + Value Dark-Horse + Edge Resilience)",
     data_mode: rawMeeting.data_mode,
     meeting_date: rawMeeting.meeting_date,
     venue: rawMeeting.venue,
@@ -1680,6 +2356,13 @@ export function evaluateMeeting(
           flexi_unit_hkd: Math.round((stdFlexiTotal / Math.max(stdCombos, 1)) * 100) / 100,
           flexi_total_hkd: stdFlexiTotal,
           joint_hit_prob: roundTo(stdHit, 5),
+        },
+        six_d_2x6: {
+          combos: sixDCombos,
+          cost_10_hkd: sixDCombos * 10,
+          flexi_unit_hkd: Math.round((sixDFlexiTotal / Math.max(sixDCombos, 1)) * 100) / 100,
+          flexi_total_hkd: sixDFlexiTotal,
+          joint_hit_prob: roundTo(sixDHit, 5),
         },
       },
       triple_trio: {

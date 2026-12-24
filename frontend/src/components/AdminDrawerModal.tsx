@@ -146,6 +146,22 @@ export const AdminDrawerModal: React.FC<AdminDrawerModalProps> = ({
                 onChange={(e) => onParamsChange({ rebate: e.target.checked })}
               />
             </label>
+
+            <label className="settings-toggle-row" style={{ marginTop: 8 }}>
+              <span>
+                {t(
+                  lang,
+                  '香港盤潘頓／蔡明紹不作正式膽（轉作意見膽，預設關閉）',
+                  'Exclude Purton / Chadwick as Formal Banker (Opinion Only, Off by Default)',
+                )}
+              </span>
+              <input
+                id="exclude-pc-toggle"
+                type="checkbox"
+                checked={Boolean(params.exclude_pc)}
+                onChange={(e) => onParamsChange({ exclude_pc: e.target.checked })}
+              />
+            </label>
           </div>
 
           {/* Admin Sync & Token Section */}

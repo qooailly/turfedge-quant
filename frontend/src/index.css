@@ -2717,5 +2717,70 @@ html[data-theme='light'] .sim-pool-btn.active {
   }
 }
 
+/* v5.0 6D Blind Engine & Cantonese Full-Day Card Export */
+.pick-card.sixd-banker {
+  border-color: var(--accent-sky-border);
+  background: linear-gradient(180deg, var(--accent-sky-bg) 0%, var(--bg-surface) 100%);
+}
+
+.pick-card.sixd-banker:hover {
+  border-color: var(--accent-sky);
+}
+
+.sixd-box {
+  border-top: 1px solid var(--border-subtle);
+  padding-top: 11px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.sixd-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 6px;
+}
+
+.sixd-cell {
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-subtle);
+  border-radius: 6px;
+  padding: 6px 7px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.sixd-cell-label {
+  font-size: 10px;
+  color: var(--text-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.sixd-cell-val {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--text-primary);
+}
+
+.card-export-pre {
+  margin: 0;
+  padding: 12px 14px;
+  background: var(--bg-canvas);
+  border: 1px solid var(--border-subtle);
+  border-radius: 6px;
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  line-height: 1.55;
+  color: var(--text-primary);
+  white-space: pre-wrap;
+  word-break: break-word;
+  max-height: 62vh;
+  overflow: auto;
+}
+
 
 

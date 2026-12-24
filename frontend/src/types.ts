@@ -15,6 +15,7 @@ export interface MeetingQueryParams {
   turf_pace: number;
   awt_rail: number;
   awt_pace: number;
+  exclude_pc?: boolean;
 }
 
 export interface SnapshotPoint {
@@ -153,6 +154,7 @@ export interface Runner {
   snapshots: SnapshotPoint[];
   last_6_runs: string;
   custom_override?: boolean;
+  six_d?: RunnerSixD;
 }
 
 export interface PortfolioTicket {
@@ -280,6 +282,65 @@ export interface RaceData {
     stern_params: { l2: number; l3: number; l4: number };
   };
   deployment?: RaceDeployment;
+  six_d_summary?: RaceSixDSummary;
+}
+
+export interface RunnerSixD {
+  dims: {
+    form_class: number;
+    pace_track_weather: number;
+    trial_gear_fitness: number;
+    jockey_trainer: number;
+    going_distance: number;
+    weight_draw: number;
+  };
+  total_12: number;
+  blind_rank: number;
+  qual_tier: 'HIGH' | 'MEDIUM' | 'LOW';
+  anti_bias_excluded: boolean;
+  smart_place_flag: boolean;
+  late_drift_5pct: boolean;
+  dual_resonance: boolean;
+  six_d_role:
+    | 'OFFICIAL_BANKER'
+    | 'OPINION_BANKER'
+    | 'COMPLEMENTARY_KNIFE'
+    | 'SMART_PLACE_LEG'
+    | 'FOCUS3'
+    | 'NONE';
+  weight_signal: 'HEALTH_DROP' | 'TRIMMED_FIT' | 'NORMAL';
+  evidence_zh: string;
+}
+
+export interface DrawCliffInfo {
+  status: 'NONE' | 'INNER_DEAD' | 'OUTER_DEAD';
+  streak: number;
+  bucket: string;
+  penalty_pts: number;
+  note_zh: string;
+  note_en: string;
+}
+
+export interface RaceSixDSummary {
+  margin_gap_1_3: number;
+  margin_gap_1_4: number;
+  margin_tier: 'ADVANTAGE' | 'BALANCED' | 'TIGHT';
+  overlay_tier: 'HIGH' | 'MEDIUM' | 'LOW';
+  structure: 'knife+banker' | 'banker' | 'knife' | 'PASS';
+  suggested_stake_hkd: number;
+  strict_gate_reasons_zh: string[];
+  official_banker_no: number | null;
+  opinion_banker_no: number | null;
+  opinion_reason_zh: string | null;
+  knife_no: number | null;
+  knife_complementary: boolean;
+  smart_place_nos: number[];
+  dual_resonance_nos: number[];
+  focus3_nos: number[];
+  drift_warning_zh: string | null;
+  draw_cliff: DrawCliffInfo;
+  focus3_winner_hit: boolean | null;
+  structure_hole_zh: string | null;
 }
 
 export type ExoticPoolCode = 'QIN' | 'QPL' | 'FCT' | 'TRI' | 'TCE' | 'FF' | 'QTT';
@@ -313,6 +374,8 @@ export interface DeploymentPick {
   p_top3: number;
   expected_value: number;
   is_faded_fav: boolean;
+  draw?: number;
+  six_d_total?: number;
 }
 
 export interface TrioLegDeployment {
@@ -330,6 +393,8 @@ export interface TrioLegDeployment {
   legs: DeploymentPick[];
   combos: number;
   trio_hit_prob: number;
+  anti_stack_note_zh?: string | null;
+  smart_place_included?: boolean;
 }
 
 export interface WinLegDeployment {
@@ -360,6 +425,8 @@ export interface MeetingDeployment {
       pair_top2_prob: number;
       compact_pick_nos: number[];
       compact_hit_prob: number;
+      six_d_pair?: [DeploymentPick, DeploymentPick];
+      six_d_pair_top2_prob?: number;
     }>;
     compact: {
       combos: number;
@@ -369,6 +436,13 @@ export interface MeetingDeployment {
       joint_hit_prob: number;
     };
     standard_2x6: {
+      combos: number;
+      cost_10_hkd: number;
+      flexi_unit_hkd: number;
+      flexi_total_hkd: number;
+      joint_hit_prob: number;
+    };
+    six_d_2x6?: {
       combos: number;
       cost_10_hkd: number;
       flexi_unit_hkd: number;
@@ -449,6 +523,11 @@ export interface MeetingResponse {
     rainfall_mm?: number | null;
     wind_label: string;
     wind_zh: string;
+    wind_dir_zh?: string | null;
+    wind_kph?: number | null;
+    wind_gust_kph?: number | null;
+    wind_regime?: 'HEADWIND' | 'TAILWIND' | 'CROSSWIND' | 'CALM';
+    wind_regime_zh?: string;
     weather: string;
     weather_zh: string;
     humidity_pct: number | null;
@@ -458,6 +537,7 @@ export interface MeetingResponse {
     daily_cap_hkd: number;
     kelly_fraction_mult: number;
     rebate_active: boolean;
+    exclude_purton_chadwick?: boolean;
     intraday_bias: {
       Turf: { theta_rail: number; theta_pace: number };
       AWT: { theta_rail: number; theta_pace: number };

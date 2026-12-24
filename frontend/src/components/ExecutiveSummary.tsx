@@ -1,7 +1,8 @@
-import React, { useState } from 'react';
-import { Copy, Layers, Printer, Server, Sparkles, Trophy } from 'lucide-react';
+import React, { useMemo, useState } from 'react';
+import { Copy, FileText, Layers, Printer, Server, Sparkles, Trophy, X } from 'lucide-react';
 import { fmtEv, fmtHkd, fmtOdds, fmtPct, STRATEGY_LABELS, t } from '../i18n';
 import { DeploymentPick, Lang, MeetingResponse, TrioLegDeployment, WinLegDeployment } from '../types';
+import { buildCantoneseFullDayCard } from '../utils/cantoneseCardExport';
 
 interface ExecutiveSummaryProps {
   meeting: MeetingResponse;
@@ -27,13 +28,19 @@ export const ExecutiveSummary: React.FC<ExecutiveSummaryProps> = ({
 }) => {
   const s = meeting.meeting_summary;
   const dep = meeting.meeting_deployment;
-  const [sixUpMode, setSixUpMode] = useState<'compact' | 'standard'>('compact');
+  const [sixUpMode, setSixUpMode] = useState<'compact' | 'standard' | 'sixd'>('compact');
   const [multiTab, setMultiTab] = useState<'DT' | 'TBL' | 'DBL'>('DT');
+  const [cardModalOpen, setCardModalOpen] = useState(false);
+
+  const cantoneseMarkdown = useMemo(
+    () => (cardModalOpen ? buildCantoneseFullDayCard(meeting) : ''),
+    [cardModalOpen, meeting],
+  );
 
   const copyText = async (text: string, label: string) => {
     try {
       await navigator.clipboard.writeText(text);
-      onToast?.(t(lang, `已複製${label}注單！`, `Copied ${label} ticket!`), 'ok');
+      onToast?.(t(lang, `已複製${label}！`, `Copied ${label}!`), 'ok');
     } catch {
       onToast?.(t(lang, '無法存取剪貼簿', 'Clipboard unavailable'), 'warn');
     }
@@ -43,13 +50,18 @@ export const ExecutiveSummary: React.FC<ExecutiveSummaryProps> = ({
     if (!dep) return '';
     const su = dep.six_up;
     const isC = sixUpMode === 'compact';
-    const meta = isC ? su.compact : su.standard_2x6;
+    const isSixD = sixUpMode === 'sixd';
+    const meta = isC ? su.compact : isSixD && su.six_d_2x6 ? su.six_d_2x6 : su.standard_2x6;
+    const modeLabel = isC ? '核心省本版' : isSixD ? '六維雙選 (2×6)' : '雙選穩健版';
     const lines = [
-      `【TurfEdge Quant】${meeting.venue_zh} ${meeting.meeting_date} · 六環彩 (${isC ? '核心省本版' : '雙選穩健版'})`,
+      `【TurfEdge Quant】${meeting.venue_zh} ${meeting.meeting_date} · 六環彩 (${modeLabel})`,
       ...su.legs.map((l) => {
+        const pair = isSixD && l.six_d_pair ? l.six_d_pair : [l.banker, l.backup];
         const picks = isC
           ? l.compact_pick_nos.map((no) => (no === l.banker.horse_no ? fmtPickShort(l.banker, lang) : fmtPickShort(l.backup, lang)))
-          : [fmtPickShort(l.banker, lang), fmtPickShort(l.backup, lang)];
+          : isSixD
+          ? pair.map((p) => `${fmtPickShort(p, lang)} (${(p.six_d_total ?? 0).toFixed(2)})`)
+          : pair.map((p) => fmtPickShort(p, lang));
         return `第${l.leg_no}關 R${l.race_no} (${l.distance}m): ${picks.join(' / ')}`;
       }),
       `總注數: ${meta.combos} 注 · $10標準=$${meta.cost_10_hkd.toLocaleString()} · 靈活玩(每注$${meta.flexi_unit_hkd})=$${meta.flexi_total_hkd.toLocaleString()}`,
@@ -140,6 +152,16 @@ export const ExecutiveSummary: React.FC<ExecutiveSummaryProps> = ({
                 {dep.schedule_source === 'HKJC_LIVE' ? t(lang, '官方賽程', 'HKJC Schedule') : t(lang, '推估賽程', 'Derived')}
               </span>
             </h2>
+            <button
+              id="open-cantonese-card-btn"
+              type="button"
+              className="btn btn-primary"
+              style={{ padding: '5px 11px', fontSize: 11.5 }}
+              onClick={() => setCardModalOpen(true)}
+            >
+              <FileText size={12} />
+              <span>{t(lang, '生成粵語全日卡', 'Cantonese Full-Day Card')}</span>
+            </button>
           </div>
 
           <div className="panel-body deploy-stack">
@@ -159,6 +181,14 @@ export const ExecutiveSummary: React.FC<ExecutiveSummaryProps> = ({
                         <strong className="text-emerald">{fmtHkd(dep.six_up.compact.flexi_total_hkd)}</strong> ·{' '}
                         {t(lang, '六關全中率', 'Joint Top-2')}{' '}
                         <strong className="text-sky">{(dep.six_up.compact.joint_hit_prob * 100).toFixed(2)}%</strong>
+                      </>
+                    ) : sixUpMode === 'sixd' && dep.six_up.six_d_2x6 ? (
+                      <>
+                        {dep.six_up.six_d_2x6.combos} {t(lang, '注', 'combos')} · $10標準 {fmtHkd(dep.six_up.six_d_2x6.cost_10_hkd)} ·{' '}
+                        {t(lang, `靈活玩(≥$100)`, 'Flexi (≥$100)')}{' '}
+                        <strong className="text-emerald">{fmtHkd(dep.six_up.six_d_2x6.flexi_total_hkd)}</strong> ·{' '}
+                        {t(lang, '六維盲評 Top 2 雙選（不設單膽）', '6D Blind Top-2 Pair (No Single)')} ·{' '}
+                        <strong className="text-sky">{(dep.six_up.six_d_2x6.joint_hit_prob * 100).toFixed(2)}%</strong>
                       </>
                     ) : (
                       <>
@@ -187,6 +217,14 @@ export const ExecutiveSummary: React.FC<ExecutiveSummaryProps> = ({
                     >
                       {t(lang, '雙選穩健版', '2×6 Standard')}
                     </button>
+                    <button
+                      id="sixup-mode-sixd-btn"
+                      type="button"
+                      className={`seg-btn ${sixUpMode === 'sixd' ? 'active' : ''}`}
+                      onClick={() => setSixUpMode('sixd')}
+                    >
+                      {t(lang, '六維雙選 (2×6)', '6D 2×6')}
+                    </button>
                   </div>
                   <button
                     type="button"
@@ -202,8 +240,15 @@ export const ExecutiveSummary: React.FC<ExecutiveSummaryProps> = ({
 
               <div className="sixup-grid">
                 {dep.six_up.legs.map((leg) => {
+                  const isSixD = sixUpMode === 'sixd' && Boolean(leg.six_d_pair);
                   const isSingle = sixUpMode === 'compact' && leg.compact_pick_nos.length === 1;
-                  const hit = sixUpMode === 'compact' ? leg.compact_hit_prob : leg.pair_top2_prob;
+                  const p1 = isSixD && leg.six_d_pair ? leg.six_d_pair[0] : leg.banker;
+                  const p2 = isSixD && leg.six_d_pair ? leg.six_d_pair[1] : leg.backup;
+                  const hit = isSixD
+                    ? leg.six_d_pair_top2_prob ?? leg.pair_top2_prob
+                    : sixUpMode === 'compact'
+                    ? leg.compact_hit_prob
+                    : leg.pair_top2_prob;
                   return (
                     <button
                       key={leg.race_no}
@@ -215,32 +260,36 @@ export const ExecutiveSummary: React.FC<ExecutiveSummaryProps> = ({
                         <span className="mono" style={{ fontWeight: 700 }}>
                           L{leg.leg_no} · R{leg.race_no}
                         </span>
-                        <span className={`tag ${isSingle ? 'tag-emerald' : 'tag-muted'}`}>
-                          {isSingle ? t(lang, '穩膽單選', 'Single') : t(lang, '雙選', '2 Picks')}
+                        <span className={`tag ${isSixD ? 'tag-sky' : isSingle ? 'tag-emerald' : 'tag-muted'}`}>
+                          {isSixD
+                            ? t(lang, '六維雙選', '6D Pair')
+                            : isSingle
+                            ? t(lang, '穩膽單選', 'Single')
+                            : t(lang, '雙選', '2 Picks')}
                         </span>
                       </div>
                       <div className="leg-card-meta">
                         {leg.distance}m {leg.surface === 'AWT' ? 'AWT' : leg.rail_config} · {leg.post_time_hkt}
                       </div>
                       <div className="leg-pick-row">
-                        <span className="tag tag-amber">{t(lang, '膽', 'B')}</span>
+                        <span className="tag tag-amber">{isSixD ? '1' : t(lang, '膽', 'B')}</span>
                         <span className="leg-horse">
-                          #{leg.banker.horse_no} {t(lang, leg.banker.horse_name_zh, leg.banker.horse_name)}
+                          #{p1.horse_no} {t(lang, p1.horse_name_zh, p1.horse_name)}
                         </span>
                         <span className="mono text-secondary" style={{ fontSize: 10.5, marginLeft: 'auto' }}>
-                          {fmtPct(leg.banker.p_top2, 0)}
+                          {isSixD ? `${(p1.six_d_total ?? 0).toFixed(1)}分` : fmtPct(p1.p_top2, 0)}
                         </span>
                       </div>
                       <div className="leg-pick-row" style={{ opacity: isSingle ? 0.55 : 1 }}>
-                        <span className="tag tag-sky">{t(lang, '副', '2')}</span>
+                        <span className="tag tag-sky">{isSixD ? '2' : t(lang, '副', '2')}</span>
                         <span className="leg-horse">
-                          #{leg.backup.horse_no} {t(lang, leg.backup.horse_name_zh, leg.backup.horse_name)}
+                          #{p2.horse_no} {t(lang, p2.horse_name_zh, p2.horse_name)}
                         </span>
                         <span className="mono text-secondary" style={{ fontSize: 10.5, marginLeft: 'auto' }}>
-                          {fmtPct(leg.backup.p_top2, 0)}
+                          {isSixD ? `${(p2.six_d_total ?? 0).toFixed(1)}分` : fmtPct(p2.p_top2, 0)}
                         </span>
                       </div>
-                      {leg.dark_horse && (
+                      {!isSixD && leg.dark_horse && (
                         <div className="leg-pick-meta">
                           {t(lang, '冷腳參考', 'Longshot')}: #{leg.dark_horse.horse_no}{' '}
                           {t(lang, leg.dark_horse.horse_name_zh, leg.dark_horse.horse_name)} ({fmtOdds(leg.dark_horse.tote_odds)})
@@ -314,6 +363,20 @@ export const ExecutiveSummary: React.FC<ExecutiveSummaryProps> = ({
                     <div className="leg-card-meta">
                       {t(lang, leg.class_zh ?? '', leg.class ?? '')} · {leg.distance}m {leg.surface === 'AWT' ? 'AWT' : leg.rail_config}
                     </div>
+                    {(leg.anti_stack_note_zh || leg.smart_place_included) && (
+                      <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4, marginTop: 3 }}>
+                        {leg.anti_stack_note_zh && (
+                          <span className="tag tag-sky" title={leg.anti_stack_note_zh}>
+                            {t(lang, '防疊檔', 'Anti-Stack')}
+                          </span>
+                        )}
+                        {leg.smart_place_included && (
+                          <span className="tag tag-emerald">
+                            {t(lang, '含聰明位置飛', 'Smart Place')}
+                          </span>
+                        )}
+                      </div>
+                    )}
                     <div className="leg-pick-row" style={{ marginTop: 4 }}>
                       <span className="tag tag-amber">{t(lang, '1膽', 'B')}</span>
                       <strong className="leg-horse">
@@ -764,6 +827,56 @@ export const ExecutiveSummary: React.FC<ExecutiveSummaryProps> = ({
           </div>
         </div>
       </section>
+
+      {cardModalOpen && (
+        <div
+          className="modal-backdrop"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Cantonese Full-Day Card"
+          onClick={() => setCardModalOpen(false)}
+        >
+          <div
+            className="panel"
+            style={{ width: 'min(920px, 94vw)', maxHeight: '86vh', display: 'flex', flexDirection: 'column' }}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="panel-header" style={{ flexWrap: 'wrap', gap: 8 }}>
+              <h3 className="panel-title">
+                <FileText size={14} className="text-sky" />
+                <span>{t(lang, '粵語全日六維盲評卡（Markdown）', 'Cantonese Full-Day 6D Card (Markdown)')}</span>
+              </h3>
+              <div style={{ display: 'flex', gap: 6 }}>
+                <button
+                  id="copy-cantonese-card-btn"
+                  type="button"
+                  className="btn btn-primary"
+                  style={{ padding: '4px 10px', fontSize: 11.5 }}
+                  onClick={() => copyText(cantoneseMarkdown, t(lang, '粵語全日卡 Markdown', 'Cantonese Card Markdown'))}
+                >
+                  <Copy size={12} />
+                  <span>{t(lang, '複製 Markdown', 'Copy Markdown')}</span>
+                </button>
+                <button
+                  id="close-cantonese-card-btn"
+                  type="button"
+                  className="btn"
+                  style={{ padding: '4px 8px', fontSize: 11.5 }}
+                  onClick={() => setCardModalOpen(false)}
+                >
+                  <X size={13} />
+                  <span>{t(lang, '關閉', 'Close')}</span>
+                </button>
+              </div>
+            </div>
+            <div className="panel-body">
+              <pre id="cantonese-card-pre" className="card-export-pre">
+                {cantoneseMarkdown}
+              </pre>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

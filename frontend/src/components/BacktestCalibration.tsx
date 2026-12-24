@@ -2,10 +2,11 @@ import React, { useEffect, useState } from 'react';
 import { Loader2, Trophy } from 'lucide-react';
 import { fetchBacktest, fetchResultsArchive } from '../api';
 import { fmtHkd, t } from '../i18n';
-import { BacktestResponse, Lang, ResultsArchiveResponse } from '../types';
+import { BacktestResponse, Lang, MeetingResponse, ResultsArchiveResponse } from '../types';
 
 interface BacktestCalibrationProps {
   lang: Lang;
+  meeting?: MeetingResponse | null;
 }
 
 const EquityChart: React.FC<{ data: BacktestResponse['equity_curve']; lang: Lang }> = ({ data, lang }) => {
@@ -105,7 +106,7 @@ const CalibrationChart: React.FC<{ data: BacktestResponse['calibration_curve']; 
   );
 };
 
-export const BacktestCalibration: React.FC<BacktestCalibrationProps> = ({ lang }) => {
+export const BacktestCalibration: React.FC<BacktestCalibrationProps> = ({ lang, meeting }) => {
   const [data, setData] = useState<BacktestResponse | null>(null);
   const [archive, setArchive] = useState<ResultsArchiveResponse | null>(null);
   const [err, setErr] = useState<string | null>(null);
@@ -131,6 +132,13 @@ export const BacktestCalibration: React.FC<BacktestCalibrationProps> = ({ lang }
 
   const k = data.kpis;
   const ak = archive?.kpis;
+  const focus3AuditRaces = (meeting?.races ?? []).filter(
+    (r) => r.six_d_summary && r.six_d_summary.focus3_winner_hit !== null,
+  );
+  const focus3Hits = focus3AuditRaces.filter((r) => r.six_d_summary?.focus3_winner_hit).length;
+  const focus3Total = focus3AuditRaces.length;
+  const focus3Pct = focus3Total > 0 ? (focus3Hits / focus3Total) * 100 : 0;
+  const meetingRaceByNo = new Map((meeting?.races ?? []).map((r) => [r.race_no, r]));
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
       {/* Real Permanently Archived Official Results & Feedback Calibration */}
@@ -228,6 +236,20 @@ export const BacktestCalibration: React.FC<BacktestCalibrationProps> = ({ lang }
                     Brier {ak?.final_brier !== null && ak?.final_brier !== undefined ? ak.final_brier.toFixed(3) : '—'}
                   </div>
                 </div>
+                {focus3Total > 0 && (
+                  <div className="kpi-card">
+                    <div className="kpi-label">{t(lang, 'Focus3 盲評頭馬覆蓋', 'Focus3 Blind Winner Cover')}</div>
+                    <div className="kpi-val text-amber">
+                      {focus3Hits}/{focus3Total}{' '}
+                      <span className="text-sky" style={{ fontSize: 15 }}>
+                        ({focus3Pct.toFixed(0)}%)
+                      </span>
+                    </div>
+                    <div className="kpi-sub">
+                      {t(lang, 'Cover ≠ 兌現 · 只供審計', 'Cover ≠ Cash · Audit Only')}
+                    </div>
+                  </div>
+                )}
               </div>
 
               <div className="table-scroll">
@@ -243,66 +265,83 @@ export const BacktestCalibration: React.FC<BacktestCalibrationProps> = ({ lang }
                     </tr>
                   </thead>
                   <tbody>
-                    {archive.races.map((rc) => (
-                      <tr key={`${rc.meeting_date}-${rc.venue}-${rc.race_no}`}>
-                        <td>
-                          <div className="mono" style={{ fontWeight: 700 }}>
-                            {rc.meeting_date} · {rc.venue} R{rc.race_no}
-                          </div>
-                          <div style={{ fontSize: 11, color: 'var(--text-secondary)' }}>{rc.race_name_zh}</div>
-                        </td>
-                        <td className="mono" style={{ fontSize: 11.5 }}>
-                          {rc.distance}m {rc.surface === 'AWT' ? 'AWT' : rc.rail_config}
-                          <div>
-                            {rc.sectional_synced ? (
-                              <span className="tag tag-emerald">{t(lang, '分段已入庫', 'Sec OK')}</span>
-                            ) : (
-                              <span className="tag tag-muted">{t(lang, '待分段', 'Sec Wait')}</span>
-                            )}
-                          </div>
-                        </td>
-                        <td>
-                          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4, alignItems: 'center' }}>
-                            <span className="tag tag-amber">
-                              {t(lang, '膽', 'B')} #{rc.banker_no ?? '—'} {rc.banker_name_zh}
-                              {rc.banker_odds ? ` (${rc.banker_odds.toFixed(1)})` : ''}
-                            </span>
-                            {rc.has_pre_race_lock ? (
-                              <span className="tag tag-sky">{t(lang, '臨場鎖', 'T-3m')}</span>
-                            ) : (
-                              <span className="tag tag-muted">{t(lang, '完場估', 'Est')}</span>
-                            )}
-                          </div>
-                          <div className="mono text-muted" style={{ fontSize: 10.5, marginTop: 2 }}>
-                            {t(lang, '腳', 'Legs')}: {rc.legs.map((n) => `#${n}`).join(' / ')}
-                          </div>
-                        </td>
-                        <td className="mono" style={{ fontWeight: 700, fontSize: 13 }}>
-                          {rc.top4.join(' - ')}
-                          {rc.winner_draw !== null && (
-                            <div className="text-muted" style={{ fontSize: 10.5, fontWeight: 400 }}>
-                              {t(lang, `頭馬 ${rc.winner_draw} 檔`, `Draw ${rc.winner_draw}`)}
+                    {archive.races.map((rc) => {
+                      const matchedRace =
+                        meeting && meeting.meeting_date === rc.meeting_date
+                          ? meetingRaceByNo.get(rc.race_no)
+                          : undefined;
+                      const sdSum = matchedRace?.six_d_summary;
+                      return (
+                        <tr key={`${rc.meeting_date}-${rc.venue}-${rc.race_no}`}>
+                          <td>
+                            <div className="mono" style={{ fontWeight: 700 }}>
+                              {rc.meeting_date} · {rc.venue} R{rc.race_no}
                             </div>
-                          )}
-                        </td>
-                        <td className="mono" style={{ fontSize: 11 }}>
-                          <div>WIN ${rc.win_div ?? '—'} · QIN ${rc.qin_div ?? '—'}</div>
-                          <div className="text-muted">TRI ${rc.tri_div ?? '—'} · QTT ${rc.qtt_div ?? '—'}</div>
-                        </td>
-                        <td>
-                          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4 }}>
-                            {rc.banker_won && <span className="tag tag-amber">{t(lang, '中獨贏', 'WIN')}</span>}
-                            {!rc.banker_won && rc.banker_placed && <span className="tag tag-sky">{t(lang, '入三甲', 'PLA')}</span>}
-                            {rc.qin_1b4l_hit && <span className="tag tag-emerald">{t(lang, `中連贏 $${rc.qin_1b4l_return}`, `QIN $${rc.qin_1b4l_return}`)}</span>}
-                            {rc.qpl_1b4l_hits > 0 && <span className="tag tag-emerald">{t(lang, `中PQ×${rc.qpl_1b4l_hits} $${rc.qpl_1b4l_return}`, `QPL×${rc.qpl_1b4l_hits}`)}</span>}
-                            {rc.tri_1b4l_hit && <span className="tag tag-amber">{t(lang, `中單T $${rc.tri_1b4l_return}`, `TRI $${rc.tri_1b4l_return}`)}</span>}
-                            {!rc.banker_placed && !rc.qin_1b4l_hit && rc.qpl_1b4l_hits === 0 && !rc.tri_1b4l_hit && (
-                              <span className="tag tag-muted">{t(lang, '未中', 'Miss')}</span>
+                            <div style={{ fontSize: 11, color: 'var(--text-secondary)' }}>{rc.race_name_zh}</div>
+                          </td>
+                          <td className="mono" style={{ fontSize: 11.5 }}>
+                            {rc.distance}m {rc.surface === 'AWT' ? 'AWT' : rc.rail_config}
+                            <div>
+                              {rc.sectional_synced ? (
+                                <span className="tag tag-emerald">{t(lang, '分段已入庫', 'Sec OK')}</span>
+                              ) : (
+                                <span className="tag tag-muted">{t(lang, '待分段', 'Sec Wait')}</span>
+                              )}
+                            </div>
+                          </td>
+                          <td>
+                            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4, alignItems: 'center' }}>
+                              <span className="tag tag-amber">
+                                {t(lang, '膽', 'B')} #{rc.banker_no ?? '—'} {rc.banker_name_zh}
+                                {rc.banker_odds ? ` (${rc.banker_odds.toFixed(1)})` : ''}
+                              </span>
+                              {rc.has_pre_race_lock ? (
+                                <span className="tag tag-sky">{t(lang, '臨場鎖', 'T-3m')}</span>
+                              ) : (
+                                <span className="tag tag-muted">{t(lang, '完場估', 'Est')}</span>
+                              )}
+                            </div>
+                            <div className="mono text-muted" style={{ fontSize: 10.5, marginTop: 2 }}>
+                              {t(lang, '腳', 'Legs')}: {rc.legs.map((n) => `#${n}`).join(' / ')}
+                            </div>
+                          </td>
+                          <td className="mono" style={{ fontWeight: 700, fontSize: 13 }}>
+                            {rc.top4.join(' - ')}
+                            {rc.winner_draw !== null && (
+                              <div className="text-muted" style={{ fontSize: 10.5, fontWeight: 400 }}>
+                                {t(lang, `頭馬 ${rc.winner_draw} 檔`, `Draw ${rc.winner_draw}`)}
+                              </div>
                             )}
-                          </div>
-                        </td>
-                      </tr>
-                    ))}
+                          </td>
+                          <td className="mono" style={{ fontSize: 11 }}>
+                            <div>WIN ${rc.win_div ?? '—'} · QIN ${rc.qin_div ?? '—'}</div>
+                            <div className="text-muted">TRI ${rc.tri_div ?? '—'} · QTT ${rc.qtt_div ?? '—'}</div>
+                          </td>
+                          <td>
+                            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4 }}>
+                              {rc.banker_won && <span className="tag tag-amber">{t(lang, '中獨贏', 'WIN')}</span>}
+                              {!rc.banker_won && rc.banker_placed && <span className="tag tag-sky">{t(lang, '入三甲', 'PLA')}</span>}
+                              {rc.qin_1b4l_hit && <span className="tag tag-emerald">{t(lang, `中連贏 $${rc.qin_1b4l_return}`, `QIN $${rc.qin_1b4l_return}`)}</span>}
+                              {rc.qpl_1b4l_hits > 0 && <span className="tag tag-emerald">{t(lang, `中PQ×${rc.qpl_1b4l_hits} $${rc.qpl_1b4l_return}`, `QPL×${rc.qpl_1b4l_hits}`)}</span>}
+                              {rc.tri_1b4l_hit && <span className="tag tag-amber">{t(lang, `中單T $${rc.tri_1b4l_return}`, `TRI $${rc.tri_1b4l_return}`)}</span>}
+                              {!rc.banker_placed && !rc.qin_1b4l_hit && rc.qpl_1b4l_hits === 0 && !rc.tri_1b4l_hit && (
+                                <span className="tag tag-muted">{t(lang, '未中', 'Miss')}</span>
+                              )}
+                            </div>
+                            {sdSum && (
+                              <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4, marginTop: 4 }}>
+                                <span className={`tag ${sdSum.focus3_winner_hit ? 'tag-emerald' : 'tag-muted'}`}>
+                                  Focus3 {sdSum.focus3_nos.map((n) => `#${n}`).join('/')}
+                                </span>
+                                {sdSum.structure_hole_zh && (
+                                  <span className="tag tag-coral">{sdSum.structure_hole_zh}</span>
+                                )}
+                              </div>
+                            )}
+                          </td>
+                        </tr>
+                      );
+                    })}
                   </tbody>
                 </table>
               </div>

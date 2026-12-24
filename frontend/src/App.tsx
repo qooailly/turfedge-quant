@@ -48,6 +48,7 @@ const DEFAULT_PARAMS: MeetingQueryParams = {
   turf_pace: 0,
   awt_rail: 0,
   awt_pace: 0,
+  exclude_pc: false,
 };
 
 export const App: React.FC = () => {
@@ -590,7 +591,7 @@ export const App: React.FC = () => {
 
           {section === 'backtest' && (
             <Suspense fallback={lazyFallback}>
-              <BacktestCalibration lang={lang} />
+              <BacktestCalibration lang={lang} meeting={meeting} />
             </Suspense>
           )}
 

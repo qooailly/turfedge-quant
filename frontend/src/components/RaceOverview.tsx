@@ -199,7 +199,7 @@ export const RaceOverview: React.FC<RaceOverviewProps> = ({
   const [sortKey, setSortKey] = useState<SortKey>('p_final');
   const [sortDir, setSortDir] = useState<'asc' | 'desc'>('desc');
   const [tableDensity, setTableDensity] = useState<TableDensity>('compact');
-  const [picksView, setPicksView] = useState<'blend' | 'value'>('blend');
+  const [picksView, setPicksView] = useState<'blend' | 'sixd' | 'value'>('blend');
   const [showQuantDetails, setShowQuantDetails] = useState<boolean>(false);
   const [showFinishersTable, setShowFinishersTable] = useState<boolean>(false);
 
@@ -231,6 +231,17 @@ export const RaceOverview: React.FC<RaceOverviewProps> = ({
     const legs = sorted.filter((r) => r.horse_no !== banker.horse_no).slice(0, 4);
     return { isLocked: false, noSteadyBanker: false, banker, legs };
   }, [race.runners, race.strategy.value_anchor, race.strategy.fade_favorite, lock]);
+
+  // Strictly blind 6D 12-point Top 5 picks
+  const sixDPicks = useMemo(() => {
+    return [...race.runners]
+      .sort((a, b) => {
+        const diff = (b.six_d?.total_12 ?? 0) - (a.six_d?.total_12 ?? 0);
+        if (Math.abs(diff) > 1e-4) return diff;
+        return (a.six_d?.blind_rank ?? 99) - (b.six_d?.blind_rank ?? 99);
+      })
+      .slice(0, 5);
+  }, [race.runners]);
 
   // Pure Model Value / Dark-Horse picks: rank viable runners by Model-Only EV (p_model * tote_odds)
   const darkHorsePicks = useMemo(() => {
@@ -599,13 +610,37 @@ export const RaceOverview: React.FC<RaceOverviewProps> = ({
         );
       })()}
 
-      {/* 2. Hero 5-Card Strip: Dual View (融合版 vs 值博黑馬) */}
-      {(heroPicks.banker || heroPicks.legs.length > 0 || darkHorsePicks.length > 0) && (
+      {/* 2. Hero 5-Card Strip: Tri View (融合版 vs 六維盲評 12分 vs 值博黑馬) */}
+      {(heroPicks.banker || heroPicks.legs.length > 0 || darkHorsePicks.length > 0 || sixDPicks.length > 0) && (() => {
+        const sdSum = race.six_d_summary;
+        const marginLabelZh =
+          sdSum?.margin_tier === 'ADVANTAGE'
+            ? '優勢場'
+            : sdSum?.margin_tier === 'TIGHT'
+            ? '膠著混戰'
+            : '均衡場';
+        const overlayLabelZh =
+          sdSum?.overlay_tier === 'HIGH'
+            ? '高 Overlay'
+            : sdSum?.overlay_tier === 'LOW'
+            ? '低 Overlay'
+            : '中 Overlay';
+        const structLabelZh =
+          sdSum?.structure === 'knife+banker'
+            ? '雙開'
+            : sdSum?.structure === 'banker'
+            ? '單膽'
+            : sdSum?.structure === 'knife'
+            ? '單刀'
+            : '空場避戰';
+        return (
         <section className="picks-section" aria-label="Banker and 4 Legs">
           <div className="picks-section-head" style={{ flexWrap: 'wrap', gap: 8 }}>
-            <span className="picks-section-title" style={{ flexWrap: 'wrap' }}>
+            <span className="picks-section-title" style={{ flexWrap: 'wrap', gap: 6 }}>
               {picksView === 'value' ? (
                 <TrendingUp size={12} className="text-emerald" />
+              ) : picksView === 'sixd' ? (
+                <ShieldCheck size={12} className="text-sky" />
               ) : heroPicks.isLocked ? (
                 <Lock size={12} className="text-amber" />
               ) : heroPicks.noSteadyBanker ? (
@@ -614,7 +649,13 @@ export const RaceOverview: React.FC<RaceOverviewProps> = ({
                 <ShieldCheck size={12} className="text-sky" />
               )}
               <span>
-                {picksView === 'value'
+                {picksView === 'sixd'
+                  ? t(
+                      lang,
+                      `R${race.race_no} 六維盲評 12 分（${structLabelZh} $${sdSum?.suggested_stake_hkd ?? 0} · ${marginLabelZh} · ${overlayLabelZh}）`,
+                      `R${race.race_no} 6D Blind 12pt (${sdSum?.structure ?? 'PASS'} $${sdSum?.suggested_stake_hkd ?? 0})`,
+                    )
+                  : picksView === 'value'
                   ? t(
                       lang,
                       `R${race.race_no} 值博黑馬版（按純模型 EV 排序 · 未經多季迴歸校準）`,
@@ -634,6 +675,13 @@ export const RaceOverview: React.FC<RaceOverviewProps> = ({
                     )
                   : t(lang, `R${race.race_no} 膽馬 ＋ 4 隻配腳（連贏 / 二重彩 / 單T / 四重彩）`, `R${race.race_no} Banker + 4 Legs`)}
               </span>
+              {picksView === 'sixd' && sdSum && sdSum.draw_cliff.status !== 'NONE' && (
+                <span className="tag tag-coral" title={sdSum.draw_cliff.note_zh}>
+                  {sdSum.draw_cliff.status === 'INNER_DEAD'
+                    ? t(lang, `內檔斷層 -1.75`, `Inner Cliff -1.75`)
+                    : t(lang, `外檔斷層 -1.75`, `Outer Cliff -1.75`)}
+                </span>
+              )}
             </span>
 
             <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
@@ -647,6 +695,14 @@ export const RaceOverview: React.FC<RaceOverviewProps> = ({
                   {t(lang, `融合版 α${(w.alpha * 100).toFixed(0)}%`, `Blend α${(w.alpha * 100).toFixed(0)}%`)}
                 </button>
                 <button
+                  id="picks-view-sixd-btn"
+                  type="button"
+                  className={`seg-btn ${picksView === 'sixd' ? 'active' : ''}`}
+                  onClick={() => setPicksView('sixd')}
+                >
+                  {t(lang, '六維盲評 12分', '6D Blind 12pt')}
+                </button>
+                <button
                   id="picks-view-value-btn"
                   type="button"
                   className={`seg-btn ${picksView === 'value' ? 'active' : ''}`}
@@ -656,7 +712,13 @@ export const RaceOverview: React.FC<RaceOverviewProps> = ({
                 </button>
               </div>
               <span className="mono" style={{ fontSize: 11, color: 'var(--text-muted)' }}>
-                {picksView === 'value'
+                {picksView === 'sixd'
+                  ? t(
+                      lang,
+                      `分差 Top1-3: ${sdSum?.margin_gap_1_3.toFixed(2) ?? '—'} · 先盲評後揭賠率`,
+                      `Gap 1-3: ${sdSum?.margin_gap_1_3.toFixed(2) ?? '—'} · Blind 12pt`,
+                    )
+                  : picksView === 'value'
                   ? t(lang, '篩選：模型≥5.5% · 賠率≤45x', 'Filter: Mod≥5.5% · Odds≤45x')
                   : `${t(lang, '模型 α', 'Model α')} ${(w.alpha * 100).toFixed(0)}% · ${t(lang, '彩池 γ', 'Pool γ')} ${(w.gamma * 100).toFixed(0)}%`}
                 {race.pool_investments && (race.pool_investments.WIN || race.pool_investments.QIN)
@@ -667,17 +729,23 @@ export const RaceOverview: React.FC<RaceOverviewProps> = ({
           </div>
 
           <div className="picks-strip">
-            {(picksView === 'value'
+            {(picksView === 'sixd'
+              ? sixDPicks
+              : picksView === 'value'
               ? darkHorsePicks
               : heroPicks.banker
               ? [heroPicks.banker, ...heroPicks.legs]
               : heroPicks.legs
             ).map((r, idx) => {
+              const isSixDMode = picksView === 'sixd';
               const isValueMode = picksView === 'value';
-              const isBanker = !isValueMode && !heroPicks.noSteadyBanker && idx === 0;
+              const sd = r.six_d;
+              const isBanker = !isValueMode && !isSixDMode && !heroPicks.noSteadyBanker && idx === 0;
+              const isSixDBanker = isSixDMode && sd?.six_d_role === 'OFFICIAL_BANKER';
               const isDarkHorseTop = isValueMode && idx === 0;
               const isFadedCard =
                 !isValueMode &&
+                !isSixDMode &&
                 heroPicks.noSteadyBanker &&
                 r.horse_no === race.strategy.public_favorite?.horse_no;
               const isSel = activeRunner?.horse_no === r.horse_no;
@@ -685,16 +753,40 @@ export const RaceOverview: React.FC<RaceOverviewProps> = ({
               const finLabel = rankBadgeZh(finPos);
               const modelEv = r.p_model * Math.max(r.tote_odds || 0, 0);
               const modelMarketRatio = r.p_model / Math.max(r.p_public, 1e-4);
+              const sdRoleZh =
+                sd?.six_d_role === 'OFFICIAL_BANKER'
+                  ? t(lang, '正式膽', 'BANKER')
+                  : sd?.six_d_role === 'OPINION_BANKER'
+                  ? t(lang, '意見膽', 'OPINION')
+                  : sd?.six_d_role === 'COMPLEMENTARY_KNIFE'
+                  ? t(lang, '互補刀', 'KNIFE')
+                  : sd?.six_d_role === 'SMART_PLACE_LEG'
+                  ? t(lang, '聰明腳', 'SMART P')
+                  : sd && sd.blind_rank <= 3
+                  ? 'Focus3'
+                  : t(lang, `盲評${sd?.blind_rank ?? idx + 1}`, `#${sd?.blind_rank ?? idx + 1}`);
+              const sdTagClass =
+                sd?.six_d_role === 'OFFICIAL_BANKER'
+                  ? 'tag-amber'
+                  : sd?.six_d_role === 'OPINION_BANKER'
+                  ? 'tag-coral'
+                  : sd?.six_d_role === 'COMPLEMENTARY_KNIFE'
+                  ? 'tag-sky'
+                  : sd?.six_d_role === 'SMART_PLACE_LEG'
+                  ? 'tag-emerald'
+                  : 'tag-muted';
               return (
                 <button
                   key={`${picksView}-${r.horse_no}`}
                   type="button"
-                  className={`pick-card ${isBanker ? 'banker' : ''} ${isDarkHorseTop ? 'dark-horse' : ''} ${isSel ? 'selected' : ''}`}
+                  className={`pick-card ${isBanker ? 'banker' : ''} ${isSixDBanker ? 'sixd-banker' : ''} ${isDarkHorseTop ? 'dark-horse' : ''} ${isSel ? 'selected' : ''}`}
                   onClick={() => setSelectedHorseNo(r.horse_no)}
                 >
                   <div className="pick-card-top">
                     <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
-                      {isValueMode ? (
+                      {isSixDMode ? (
+                        <span className={`tag ${sdTagClass}`}>{sdRoleZh}</span>
+                      ) : isValueMode ? (
                         <span className={`tag ${isDarkHorseTop ? 'tag-emerald' : 'tag-sky'}`}>
                           {isDarkHorseTop ? t(lang, '黑馬膽', 'VALUE #1') : t(lang, `值博 ${idx + 1}`, `V${idx + 1}`)}
                         </span>
@@ -711,6 +803,9 @@ export const RaceOverview: React.FC<RaceOverviewProps> = ({
                             : t(lang, `腳 ${idx}`, `L${idx}`)}
                         </span>
                       )}
+                      {isSixDMode && sd?.dual_resonance && (
+                        <span className="tag tag-emerald">{t(lang, '★ 共振', '★ SYNC')}</span>
+                      )}
                       {finLabel && (
                         <span className={`tag ${finPos === 1 ? 'tag-amber' : 'tag-emerald'}`}>{finLabel}</span>
                       )}
@@ -724,10 +819,16 @@ export const RaceOverview: React.FC<RaceOverviewProps> = ({
                     <span className="pick-num-box">#{r.horse_no}</span>
                     <div className="pick-prob-block">
                       <div className="pick-prob-main">
-                        {isValueMode ? fmtPct(r.p_model, 1) : fmtPct(r.p_final, 1)}
+                        {isSixDMode
+                          ? `${sd ? sd.total_12.toFixed(2) : '—'} / 12`
+                          : isValueMode
+                          ? fmtPct(r.p_model, 1)
+                          : fmtPct(r.p_final, 1)}
                       </div>
                       <div className="pick-prob-sub">
-                        {isValueMode
+                        {isSixDMode
+                          ? t(lang, `盲評 #${sd?.blind_rank ?? '—'}`, `Blind #${sd?.blind_rank ?? '—'}`)
+                          : isValueMode
                           ? `${t(lang, '大眾', 'Mkt')} ${fmtPct(r.p_public, 1)}`
                           : `${t(lang, '模型', 'Mod')} ${fmtPct(r.p_model, 1)}`}
                       </div>
@@ -742,7 +843,19 @@ export const RaceOverview: React.FC<RaceOverviewProps> = ({
                   </div>
 
                   <div className="pick-card-foot">
-                    {isValueMode ? (
+                    {isSixDMode ? (
+                      <span>
+                        {sd?.anti_bias_excluded ? (
+                          <span className="text-coral" style={{ fontWeight: 700 }}>{t(lang, '斷層扣分', 'Cliff')}</span>
+                        ) : sd?.smart_place_flag ? (
+                          <span className="text-sky" style={{ fontWeight: 700 }}>{t(lang, '聰明位', 'SmartP')}</span>
+                        ) : sd?.late_drift_5pct ? (
+                          <span className="text-coral" style={{ fontWeight: 700 }}>{t(lang, '回飛>5%', 'Drift')}</span>
+                        ) : (
+                          <span>{t(lang, '評級', 'Tier')} <strong>{sd?.qual_tier ?? '—'}</strong></span>
+                        )}
+                      </span>
+                    ) : isValueMode ? (
                       <span>
                         {t(lang, '模EV', 'ModEV')}{' '}
                         <strong className={modelEv >= 1.1 ? 'text-emerald' : 'text-sky'}>
@@ -770,7 +883,8 @@ export const RaceOverview: React.FC<RaceOverviewProps> = ({
             })}
           </div>
         </section>
-      )}
+        );
+      })()}
 
       {/* 3. Single-Line Action Call Bar (with progressive disclosure for Quant Details) */}
       <div className="action-call-bar">
@@ -813,6 +927,18 @@ export const RaceOverview: React.FC<RaceOverviewProps> = ({
           </span>
           {st.fade_favorite && (
             <span className="tag tag-coral">{t(lang, '建議飛大熱', 'Fade Fav')}</span>
+          )}
+          {race.six_d_summary?.drift_warning_zh && (
+            <span className="tag tag-coral">{race.six_d_summary.drift_warning_zh}</span>
+          )}
+          {race.six_d_summary && race.six_d_summary.smart_place_nos.length > 0 && (
+            <span className="tag tag-sky">
+              {t(
+                lang,
+                `聰明位置飛 ${race.six_d_summary.smart_place_nos.map((n) => `#${n}`).join('/')}`,
+                `Smart Place ${race.six_d_summary.smart_place_nos.map((n) => `#${n}`).join('/')}`,
+              )}
+            </span>
           )}
           {!offRes && !heroPicks.isLocked && (
             <>
@@ -1085,7 +1211,20 @@ export const RaceOverview: React.FC<RaceOverviewProps> = ({
 
                   // At most 1 quiet inline role badge
                   let roleBadge: React.ReactNode = null;
-                  if (picksView === 'value' && darkHorseNoSet.has(r.horse_no)) {
+                  if (picksView === 'sixd' && r.six_d) {
+                    const role = r.six_d.six_d_role;
+                    if (role === 'OFFICIAL_BANKER') {
+                      roleBadge = <span className="tag tag-amber">{t(lang, '正式膽', 'BANKER')}</span>;
+                    } else if (role === 'OPINION_BANKER') {
+                      roleBadge = <span className="tag tag-coral">{t(lang, '意見膽', 'OPINION')}</span>;
+                    } else if (role === 'COMPLEMENTARY_KNIFE') {
+                      roleBadge = <span className="tag tag-sky">{t(lang, '互補刀', 'KNIFE')}</span>;
+                    } else if (role === 'SMART_PLACE_LEG') {
+                      roleBadge = <span className="tag tag-emerald">{t(lang, '聰明腳', 'SMART P')}</span>;
+                    } else if (r.six_d.blind_rank <= 3) {
+                      roleBadge = <span className="tag tag-muted">F3</span>;
+                    }
+                  } else if (picksView === 'value' && darkHorseNoSet.has(r.horse_no)) {
                     const isDhTop = darkHorsePicks[0]?.horse_no === r.horse_no;
                     roleBadge = (
                       <span className={`tag ${isDhTop ? 'tag-emerald' : 'tag-sky'}`}>
@@ -1104,16 +1243,30 @@ export const RaceOverview: React.FC<RaceOverviewProps> = ({
                     roleBadge = <span className="tag tag-coral">{t(lang, '飛大熱', 'FADED')}</span>;
                   }
 
-                  // At most 2 concise signal pills
+                  // At most 2 concise signal pills (prioritize ★ 共振 and 聰明位 across all views)
                   const signalPills: React.ReactNode[] = [];
-                  if (r.steam_tag === 'STEAM') {
+                  if (r.six_d?.dual_resonance) {
+                    signalPills.push(
+                      <span key="res" className="tag tag-emerald">
+                        {t(lang, '★ 共振', '★ SYNC')}
+                      </span>,
+                    );
+                  }
+                  if (signalPills.length < 2 && r.six_d?.smart_place_flag) {
+                    signalPills.push(
+                      <span key="sp" className="tag tag-sky">
+                        {t(lang, '聰明位', 'SmartP')}
+                      </span>,
+                    );
+                  }
+                  if (signalPills.length < 2 && r.steam_tag === 'STEAM') {
                     signalPills.push(
                       <span key="steam" className="tag tag-amber">
                         {t(lang, '落飛', 'Steam')}
                       </span>,
                     );
                   }
-                  if (r.late_drifter_haircut) {
+                  if (signalPills.length < 2 && (r.late_drifter_haircut || r.six_d?.late_drift_5pct)) {
                     signalPills.push(
                       <span key="drift" className="tag tag-coral">
                         {t(lang, '回飛', 'Drift')}
@@ -1352,6 +1505,75 @@ export const RaceOverview: React.FC<RaceOverviewProps> = ({
                   </div>
                 )}
               </div>
+
+              {/* v5.0 6D Blind 12pt Breakdown */}
+              {activeRunner.six_d && (() => {
+                const sd = activeRunner.six_d;
+                return (
+                  <div className="sixd-box" id="inspector-sixd-box">
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6 }}>
+                      <span style={{ fontSize: 11.5, fontWeight: 700 }}>
+                        {t(lang, '六維量化盲評（滿分 12 分）', '6D Blind Scoring (12pt Max)')}
+                      </span>
+                      <span className="mono text-sky" style={{ fontSize: 12, fontWeight: 700 }}>
+                        {sd.total_12.toFixed(2)} / 12 · {t(lang, `盲評 #${sd.blind_rank}`, `Rank #${sd.blind_rank}`)}
+                      </span>
+                    </div>
+                    <div className="sixd-grid">
+                      <div className="sixd-cell">
+                        <span className="sixd-cell-label">{t(lang, '近績級數 /3', 'Form/Cls /3')}</span>
+                        <span className="sixd-cell-val">{sd.dims.form_class.toFixed(2)}</span>
+                      </div>
+                      <div className="sixd-cell">
+                        <span className="sixd-cell-label">{t(lang, '步跑天氣 /3', 'Pace/Trk /3')}</span>
+                        <span className="sixd-cell-val">{sd.dims.pace_track_weather.toFixed(2)}</span>
+                      </div>
+                      <div className="sixd-cell">
+                        <span className="sixd-cell-label">{t(lang, '試閘狀態 /2', 'Trial/Gear /2')}</span>
+                        <span className="sixd-cell-val">{sd.dims.trial_gear_fitness.toFixed(2)}</span>
+                      </div>
+                      <div className="sixd-cell">
+                        <span className="sixd-cell-label">{t(lang, '騎練手風 /2', 'J/T Form /2')}</span>
+                        <span className="sixd-cell-val">{sd.dims.jockey_trainer.toFixed(2)}</span>
+                      </div>
+                      <div className="sixd-cell">
+                        <span className="sixd-cell-label">{t(lang, '地況途程 /1', 'Going/Dst /1')}</span>
+                        <span className="sixd-cell-val">{sd.dims.going_distance.toFixed(2)}</span>
+                      </div>
+                      <div className="sixd-cell">
+                        <span className="sixd-cell-label">{t(lang, '負磅檔位 /1', 'Wt/Draw /1')}</span>
+                        <span className="sixd-cell-val">{sd.dims.weight_draw.toFixed(2)}</span>
+                      </div>
+                    </div>
+                    {(sd.dual_resonance ||
+                      sd.smart_place_flag ||
+                      sd.late_drift_5pct ||
+                      sd.anti_bias_excluded ||
+                      sd.weight_signal !== 'NORMAL') && (
+                      <div style={{ display: 'flex', flexWrap: 'wrap', gap: 5 }}>
+                        {sd.dual_resonance && (
+                          <span className="tag tag-emerald">{t(lang, '★ 雙引擎共振', '★ Dual Resonance')}</span>
+                        )}
+                        {sd.smart_place_flag && (
+                          <span className="tag tag-sky">{t(lang, '聰明位置飛', 'Smart Place')}</span>
+                        )}
+                        {sd.late_drift_5pct && (
+                          <span className="tag tag-coral">{t(lang, '回飛 >5%', 'Drift >5%')}</span>
+                        )}
+                        {sd.weight_signal === 'TRIMMED_FIT' && (
+                          <span className="tag tag-emerald">{t(lang, '去肥收身', 'Trimmed Fit')}</span>
+                        )}
+                        {sd.weight_signal === 'HEALTH_DROP' && (
+                          <span className="tag tag-coral">{t(lang, '體重暴跌警號', 'Health Drop')}</span>
+                        )}
+                        {sd.anti_bias_excluded && (
+                          <span className="tag tag-coral">{t(lang, '逆斷層剔除', 'Cliff Excluded')}</span>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                );
+              })()}
 
               {/* Odds Trajectory SVG */}
               <div style={{ borderTop: '1px solid var(--border-subtle)', paddingTop: 11 }}>

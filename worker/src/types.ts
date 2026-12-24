@@ -346,6 +346,11 @@ export interface RawMeeting {
     weather_zh: string;
     wind_label: string;
     wind_zh: string;
+    wind_dir_zh?: string | null;
+    wind_kph?: number | null;
+    wind_gust_kph?: number | null;
+    wind_regime?: "HEADWIND" | "TAILWIND" | "CROSSWIND" | "CALM";
+    wind_regime_zh?: string;
     hko_update_time: string | null;
   };
   source_status: Record<
@@ -360,6 +365,64 @@ export interface RawMeeting {
   last_synced_at: string;
 }
 
+export interface RunnerSixD {
+  dims: {
+    form_class: number;
+    pace_track_weather: number;
+    trial_gear_fitness: number;
+    jockey_trainer: number;
+    going_distance: number;
+    weight_draw: number;
+  };
+  total_12: number;
+  blind_rank: number;
+  qual_tier: "HIGH" | "MEDIUM" | "LOW";
+  anti_bias_excluded: boolean;
+  smart_place_flag: boolean;
+  late_drift_5pct: boolean;
+  dual_resonance: boolean;
+  six_d_role:
+    | "OFFICIAL_BANKER"
+    | "OPINION_BANKER"
+    | "COMPLEMENTARY_KNIFE"
+    | "SMART_PLACE_LEG"
+    | "FOCUS3"
+    | "NONE";
+  weight_signal: "HEALTH_DROP" | "TRIMMED_FIT" | "NORMAL";
+  evidence_zh: string;
+}
+
+export interface DrawCliffInfo {
+  status: "NONE" | "INNER_DEAD" | "OUTER_DEAD";
+  streak: number;
+  bucket: string;
+  penalty_pts: number;
+  note_zh: string;
+  note_en: string;
+}
+
+export interface RaceSixDSummary {
+  margin_gap_1_3: number;
+  margin_gap_1_4: number;
+  margin_tier: "ADVANTAGE" | "BALANCED" | "TIGHT";
+  overlay_tier: "HIGH" | "MEDIUM" | "LOW";
+  structure: "knife+banker" | "banker" | "knife" | "PASS";
+  suggested_stake_hkd: number;
+  strict_gate_reasons_zh: string[];
+  official_banker_no: number | null;
+  opinion_banker_no: number | null;
+  opinion_reason_zh: string | null;
+  knife_no: number | null;
+  knife_complementary: boolean;
+  smart_place_nos: number[];
+  dual_resonance_nos: number[];
+  focus3_nos: number[];
+  drift_warning_zh: string | null;
+  draw_cliff: DrawCliffInfo;
+  focus3_winner_hit: boolean | null;
+  structure_hole_zh: string | null;
+}
+
 export interface MeetingConfig {
   mode: "Mode A" | "Mode B" | "T-2m Lock";
   bankroll_hkd: number;
@@ -367,6 +430,7 @@ export interface MeetingConfig {
   kelly_fraction_mult: number;
   rebate_active: boolean;
   min_ev: number;
+  exclude_purton_chadwick?: boolean;
   intraday_bias: {
     Turf: { theta_rail: number; theta_pace: number };
     AWT: { theta_rail: number; theta_pace: number };

@@ -22,6 +22,7 @@ from typing import Any, Dict, List, Optional, Tuple
 HKJC_GRAPHQL_URL = "https://info.cld.hkjc.com/graphql/base/"
 HKJC_RACECARD_BASE = "https://racing.hkjc.com/racing/information"
 HKO_WEATHER_URL = "https://data.weather.gov.hk/weatherAPI/opendata/weather.php?dataType=rhrread&lang=tc"
+HKO_WIND_CSV_URL = "https://data.weather.gov.hk/weatherAPI/hko_data/regional-weather/latest_10min_wind_uc.csv"
 
 USER_AGENT = (
     "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 "
@@ -410,8 +411,19 @@ def _build_runner_features(
             recency_adj = -1.1
         else:
             recency_adj = -0.2
-        wt_swing = abs(r["body_weight_delta"])
-        wt_adj = -0.7 if wt_swing > 22 else (-0.3 if wt_swing > 15 else 0.0)
+        last2_double_digit = len(positions) >= 2 and positions[-1] >= 10 and positions[-2] >= 10
+        wt_delta = r["body_weight_delta"]
+        if wt_delta <= -20:
+            if last2_double_digit:
+                wt_adj = -0.85
+            elif positions and positions[-1] <= 4:
+                wt_adj = 0.15
+            else:
+                wt_adj = 0.0
+        elif wt_delta >= 25:
+            wt_adj = -0.25
+        else:
+            wt_adj = 0.0
         lifecycle_base = round(age_adj + recency_adj + wt_adj, 2)
 
         # Discrete triggers strictly from real HKJC RaceCard fields
@@ -537,35 +549,115 @@ def _build_runner_features(
     return enriched
 
 
-def fetch_hko_weather() -> Dict[str, Any]:
-    """Fetch real-time Sha Tin temperature, rainfall, and humidity from HKO Open Data."""
+def _classify_straight_wind(venue: str, dir_zh: Optional[str], mean_kph: Optional[float]) -> Tuple[str, str]:
+    d = (dir_zh or "").strip()
+    spd = float(mean_kph or 0.0)
+    if spd < 8.0 or not d:
+        return "CALM", "微風"
+    if venue == "ST":
+        if d in ("北", "東北"):
+            return "HEADWIND", "逆風利後上"
+        if d in ("南", "西南"):
+            return "TAILWIND", "順風利放頭"
+        if spd >= 15.0:
+            return "CROSSWIND", "側風影響平衡"
+        return "CALM", "側微風"
+    if d in ("東", "東北"):
+        return "HEADWIND", "逆風利後上"
+    if d in ("西", "西南"):
+        return "TAILWIND", "順風利放頭"
+    if spd >= 15.0:
+        return "CROSSWIND", "側風影響平衡"
+    return "CALM", "側微風"
+
+
+def fetch_hko_wind(venue: str = "ST") -> Dict[str, Any]:
+    """Fetch real-time 10-min wind direction/speed for Sha Tin or King's Park from HKO CSV."""
     try:
-        raw = _http_get_text(HKO_WEATHER_URL, timeout=8)
+        raw = _http_get_text(HKO_WIND_CSV_URL, timeout=4).lstrip("\ufeff")
+        target = "沙田" if venue == "ST" else "京士柏"
+        for line in raw.splitlines():
+            cols = [c.strip() for c in line.split(",")]
+            if len(cols) >= 4 and cols[1] == target:
+                dir_zh = cols[2] or None
+                try:
+                    wind_kph: Optional[float] = float(cols[3])
+                except ValueError:
+                    wind_kph = None
+                try:
+                    gust_kph: Optional[float] = float(cols[4]) if len(cols) >= 5 and cols[4] else None
+                except ValueError:
+                    gust_kph = None
+                regime, regime_zh = _classify_straight_wind(venue, dir_zh, wind_kph)
+                return {
+                    "wind_dir_zh": dir_zh,
+                    "wind_kph": wind_kph,
+                    "wind_gust_kph": gust_kph,
+                    "wind_regime": regime,
+                    "wind_regime_zh": regime_zh,
+                }
+    except Exception:
+        pass
+    return {
+        "wind_dir_zh": None,
+        "wind_kph": None,
+        "wind_gust_kph": None,
+        "wind_regime": "CALM",
+        "wind_regime_zh": "微風",
+    }
+
+
+def fetch_hko_weather(venue: str = "ST") -> Dict[str, Any]:
+    """Fetch real-time temperature, rainfall, humidity, and wind from HKO Open Data."""
+    wind = fetch_hko_wind(venue)
+    wind_zh_snip = (
+        f" · {wind['wind_dir_zh']}風 {int(wind['wind_kph'])}km/h {wind['wind_regime_zh']}"
+        if wind.get("wind_dir_zh") and wind.get("wind_kph") is not None
+        else ""
+    )
+    wind_en_snip = (
+        f" · Wind {int(wind['wind_kph'])}km/h ({wind['wind_regime']})"
+        if wind.get("wind_dir_zh") and wind.get("wind_kph") is not None
+        else ""
+    )
+    try:
+        raw = _http_get_text(HKO_WEATHER_URL, timeout=6)
         data = json.loads(raw)
+        place_key = "沙田" if venue == "ST" else "京士柏"
         st_temp = next(
+            (x["value"] for x in data.get("temperature", {}).get("data", []) if place_key in x.get("place", "")),
+            None,
+        ) or next(
             (x["value"] for x in data.get("temperature", {}).get("data", []) if "沙田" in x.get("place", "")),
             None,
         )
         st_rain = next(
-            (x["max"] for x in data.get("rainfall", {}).get("data", []) if "沙田" in x.get("place", "")),
-            0,
+            (x["max"] for x in data.get("rainfall", {}).get("data", []) if place_key in x.get("place", "")),
+            None,
         )
+        if st_rain is None:
+            st_rain = next(
+                (x["max"] for x in data.get("rainfall", {}).get("data", []) if "沙田" in x.get("place", "")),
+                0,
+            )
         hum = next(
             (x["value"] for x in data.get("humidity", {}).get("data", [])),
             None,
         )
         temp_str = f"{st_temp}°C" if st_temp is not None else "—"
         hum_str = f"{hum}%" if hum is not None else "—"
+        venue_zh = "沙田" if venue == "ST" else "跑馬地"
         return {
             "ok": True,
             "temperature_c": st_temp,
             "rainfall_mm": st_rain,
             "humidity_pct": hum,
             "update_time": data.get("updateTime"),
-            "weather": f"{temp_str} · Rain {st_rain}mm · RH {hum_str}",
-            "weather_zh": f"沙田 {temp_str} · 降雨 {st_rain}mm · 濕度 {hum_str}",
-            "wind_label": "HKO Live",
-            "wind_zh": "天文台實時",
+            "weather": f"{temp_str} · Rain {st_rain}mm · RH {hum_str}{wind_en_snip}",
+            "weather_zh": f"{venue_zh} {temp_str} · 降雨 {st_rain}mm · 濕度 {hum_str}{wind_zh_snip}",
+            "wind_label": f"{int(wind['wind_kph'])}km/h {wind['wind_regime']}" if wind.get("wind_kph") is not None else "HKO Live",
+            "wind_zh": f"{wind['wind_dir_zh']}風 {int(wind['wind_kph'])}km/h" if wind.get("wind_dir_zh") and wind.get("wind_kph") is not None else "天文台實時",
+            **wind,
         }
     except Exception:
         return {
@@ -574,10 +666,11 @@ def fetch_hko_weather() -> Dict[str, Any]:
             "rainfall_mm": None,
             "humidity_pct": None,
             "update_time": None,
-            "weather": "HKO Unavailable",
-            "weather_zh": "天文台數據暫停",
-            "wind_label": "—",
-            "wind_zh": "—",
+            "weather": f"HKO Unavailable{wind_en_snip}",
+            "weather_zh": f"天文台數據暫停{wind_zh_snip}",
+            "wind_label": f"{int(wind['wind_kph'])}km/h {wind['wind_regime']}" if wind.get("wind_kph") is not None else "—",
+            "wind_zh": f"{wind['wind_dir_zh']}風 {int(wind['wind_kph'])}km/h" if wind.get("wind_dir_zh") and wind.get("wind_kph") is not None else "—",
+            **wind,
         }
 
 
@@ -867,7 +960,9 @@ def fetch_live_hkjc_meeting(storage: Any = None) -> Dict[str, Any]:
                 pass
 
     pool_schedule = fetch_pool_schedule(iso_date, venue, [r["race_no"] for r in races])
-    weather = fetch_hko_weather()
+    weather = fetch_hko_weather(venue)
+    for r in races:
+        r["wind_kph"] = weather.get("wind_kph") if weather.get("wind_kph") is not None else 8
     rails = sorted({r["rail_config"] for r in races})
     betfair_live = bool(os.getenv("BETFAIR_APP_KEY"))
 
@@ -890,6 +985,11 @@ def fetch_live_hkjc_meeting(storage: Any = None) -> Dict[str, Any]:
             "weather_zh": weather.get("weather_zh"),
             "wind_label": weather.get("wind_label"),
             "wind_zh": weather.get("wind_zh"),
+            "wind_dir_zh": weather.get("wind_dir_zh"),
+            "wind_kph": weather.get("wind_kph"),
+            "wind_gust_kph": weather.get("wind_gust_kph"),
+            "wind_regime": weather.get("wind_regime"),
+            "wind_regime_zh": weather.get("wind_regime_zh"),
             "hko_update_time": weather.get("update_time"),
         },
         "source_status": {

@@ -438,6 +438,169 @@ class TestQuantEngineAndAPI(unittest.TestCase):
                 total = round(100.0 + sum(r["stage1_components"].values()), 2)
                 self.assertAlmostEqual(r["ih_index_v1"], total, places=2)
 
+    def test_v5_six_d_blind_invariance_draw_cliff_smart_place_and_3t_antistack(self) -> None:
+        import copy
+
+        # 1. Exact sum identity & blind invariance under odds mutations
+        base_raw = copy.deepcopy(self.raw)
+        mutated_raw = copy.deepcopy(self.raw)
+        for runner in mutated_raw["races"][0]["runners"]:
+            runner["tote_odds"] = round(max(1.5, 40.0 - float(runner["tote_odds"])), 1)
+            if runner.get("place_odds") is not None:
+                runner["place_odds"] = 1.6 if runner["tote_odds"] >= 6.0 else 3.2
+
+        ev_base = evaluate_meeting(base_raw, self.cfg)
+        ev_mut = evaluate_meeting(mutated_raw, self.cfg)
+        self.assertIn("v5.0", ev_base["engine_version"])
+        self.assertIn("six_d_2x6", ev_base["meeting_deployment"]["six_up"])
+
+        r0_base = ev_base["races"][0]["runners"]
+        r0_mut = ev_mut["races"][0]["runners"]
+        for rb, rm in zip(r0_base, r0_mut):
+            sd_b = rb["six_d"]
+            sd_m = rm["six_d"]
+            self.assertAlmostEqual(sd_b["total_12"], round(sum(sd_b["dims"].values()), 2), places=2)
+            self.assertEqual(sd_b["dims"], sd_m["dims"])
+            self.assertEqual(sd_b["total_12"], sd_m["total_12"])
+            self.assertEqual(sd_b["blind_rank"], sd_m["blind_rank"])
+
+        # 2. Draw cliff: 2 consecutive Turf bend finished races where draws 1-3 miss top 3
+        def _mk_finish(rno: int) -> dict:
+            return {
+                "meeting_date": base_raw["meeting_date"],
+                "venue": "ST",
+                "race_no": rno,
+                "race_name_zh": f"草地轉彎{rno}",
+                "surface": "Turf",
+                "rail_config": "C+3",
+                "distance": 1400,
+                "going_zh": "好地",
+                "race_class_zh": "第四班",
+                "field_size": 12,
+                "top4": [4, 5, 6, 7],
+                "finishers": [
+                    {"pos": 1, "horse_no": 4, "draw": 6, "jockey_zh": "田泰安", "trainer_zh": "呂健威", "win_odds": 5.0},
+                    {"pos": 2, "horse_no": 5, "draw": 7, "jockey_zh": "布文", "trainer_zh": "蔡約翰", "win_odds": 6.0},
+                    {"pos": 3, "horse_no": 6, "draw": 8, "jockey_zh": "艾兆禮", "trainer_zh": "蘇偉賢", "win_odds": 8.0},
+                    {"pos": 4, "horse_no": 1, "draw": 1, "jockey_zh": "潘頓", "trainer_zh": "賀賢", "win_odds": 3.0},
+                    {"pos": 5, "horse_no": 2, "draw": 2, "jockey_zh": "霍宏聲", "trainer_zh": "方嘉柏", "win_odds": 9.0},
+                    {"pos": 6, "horse_no": 3, "draw": 3, "jockey_zh": "梁家俊", "trainer_zh": "羅富全", "win_odds": 12.0},
+                ],
+                "dividends": {},
+                "winner_draw": 6,
+                "winner_early_pos": 3,
+                "top3_avg_draw_pct": 0.6,
+                "top3_avg_early_pct": 0.4,
+                "sectional_synced": False,
+                "fetched_at": "2026-12-20T05:00:00Z",
+            }
+
+        cliff_raw = copy.deepcopy(self.raw)
+        # Ensure race 3 is a Turf bend race (non-straight 1000m)
+        target_race = next(r for r in cliff_raw["races"] if r["race_no"] >= 3 and r["surface"] == "Turf" and int(r["distance"]) != 1000)
+        target_rno = target_race["race_no"]
+        ev_cliff = evaluate_meeting(cliff_raw, self.cfg, finished_results=[_mk_finish(1), _mk_finish(2)])
+        tr_eval = next(r for r in ev_cliff["races"] if r["race_no"] == target_rno)
+        self.assertEqual(tr_eval["six_d_summary"]["draw_cliff"]["status"], "INNER_DEAD")
+        self.assertEqual(tr_eval["six_d_summary"]["draw_cliff"]["penalty_pts"], -1.75)
+        for u in tr_eval["runners"]:
+            if 1 <= u["draw"] <= 3:
+                self.assertTrue(u["six_d"]["anti_bias_excluded"])
+                self.assertNotEqual(tr_eval["six_d_summary"]["official_banker_no"], u["horse_no"])
+
+        # 3. Conditional body-weight drop: -22lb with last 2 runs 11/12 vs last run 2
+        wt_raw = copy.deepcopy(self.raw)
+        wt_race = wt_raw["races"][0]
+        wt_race["runners"][0]["body_weight_delta"] = -22
+        wt_race["runners"][0]["last_6_runs"] = "5/4/11/12"
+        wt_race["runners"][1]["body_weight_delta"] = -22
+        wt_race["runners"][1]["last_6_runs"] = "6/5/3/2"
+        ev_wt = evaluate_meeting(wt_raw, self.cfg)
+        self.assertEqual(ev_wt["races"][0]["runners"][0]["six_d"]["weight_signal"], "HEALTH_DROP")
+        self.assertEqual(ev_wt["races"][0]["runners"][1]["six_d"]["weight_signal"], "TRIMMED_FIT")
+
+        # 4. Smart place flag & injection into 3T leg
+        sp_raw = copy.deepcopy(self.raw)
+        tt_rno = sp_raw.get("pool_schedule", {}).get("triple_trio", [5])[0]
+        tt_race = next((r for r in sp_raw["races"] if r["race_no"] == tt_rno), sp_raw["races"][0])
+        sp_horse = tt_race["runners"][-1]
+        sp_horse["tote_odds"] = 8.5
+        sp_horse["place_odds"] = 1.8
+        ev_sp = evaluate_meeting(sp_raw, self.cfg)
+        tt_eval = next(r for r in ev_sp["races"] if r["race_no"] == tt_race["race_no"])
+        sp_res = next(u for u in tt_eval["runners"] if u["horse_no"] == sp_horse["horse_no"])
+        self.assertTrue(sp_res["six_d"]["smart_place_flag"])
+        self.assertIn(sp_horse["horse_no"], tt_eval["six_d_summary"]["smart_place_nos"])
+        tt_leg = next((l for l in ev_sp["meeting_deployment"]["triple_trio"]["legs"] if l["race_no"] == tt_race["race_no"]), None)
+        if tt_leg:
+            self.assertTrue(tt_leg["smart_place_included"])
+            leg_nos = [tt_leg["banker"]["horse_no"]] + [x["horse_no"] for x in tt_leg["legs"]]
+            self.assertIn(sp_horse["horse_no"], leg_nos)
+
+        # 5. Purton/Chadwick toggle (default OFF allows formal banker; ON demotes to opinion banker)
+        pc_raw = copy.deepcopy(self.raw)
+        pc_race = pc_raw["races"][0]
+        for u in pc_race["runners"]:
+            u["jockey"] = "A Badel"
+            u["jockey_zh"] = "巴度"
+            u["last_6_runs"] = "8/9/10"
+            u["base_form_vs_par"] = -2.0
+            u["official_rating"] = 50
+            u["tote_odds"] = 6.5
+            u["draw"] = 8
+        star = pc_race["runners"][0]
+        star["jockey"] = "Z Purton"
+        star["jockey_zh"] = "潘頓"
+        star["last_6_runs"] = "1/1/1"
+        star["base_form_vs_par"] = 8.0
+        star["official_rating"] = 65
+        star["connection_surface_delta"] = 2.0
+        star["tote_odds"] = 4.5
+        star["draw"] = 4
+        # Make runner #2 decent enough to be promoted when PC excluded
+        second = pc_race["runners"][1]
+        second["last_6_runs"] = "2/2/2"
+        second["base_form_vs_par"] = 4.0
+        second["official_rating"] = 60
+        second["tote_odds"] = 5.5
+        second["draw"] = 5
+
+        cfg_off = dict(self.cfg)
+        cfg_off["exclude_purton_chadwick"] = False
+        ev_pc_off = evaluate_meeting(pc_raw, cfg_off)
+        self.assertEqual(ev_pc_off["races"][0]["six_d_summary"]["official_banker_no"], star["horse_no"])
+
+        cfg_on = dict(self.cfg)
+        cfg_on["exclude_purton_chadwick"] = True
+        ev_pc_on = evaluate_meeting(pc_raw, cfg_on)
+        self.assertEqual(ev_pc_on["races"][0]["six_d_summary"]["opinion_banker_no"], star["horse_no"])
+        self.assertNotEqual(ev_pc_on["races"][0]["six_d_summary"]["official_banker_no"], star["horse_no"])
+
+        # 6. 3T Anti-stacking: top-2 p_top3 in draws 1-2 with neutral theta_rail=0
+        as_raw = copy.deepcopy(self.raw)
+        tt_rno2 = as_raw.get("pool_schedule", {}).get("triple_trio", [5])[0]
+        as_race = next((r for r in as_raw["races"] if r["race_no"] == tt_rno2), as_raw["races"][0])
+        for idx, u in enumerate(as_race["runners"]):
+            u["draw"] = idx + 1
+            u["tote_odds"] = 25.0
+            u["base_form_vs_par"] = -1.5
+        as_race["runners"][0]["tote_odds"] = 2.8
+        as_race["runners"][0]["base_form_vs_par"] = 6.0
+        as_race["runners"][1]["tote_odds"] = 3.2
+        as_race["runners"][1]["base_form_vs_par"] = 5.5
+        as_race["runners"][4]["tote_odds"] = 6.5
+        as_race["runners"][4]["base_form_vs_par"] = 2.0
+        as_cfg = copy.deepcopy(self.cfg)
+        as_cfg["intraday_bias"]["Turf"]["theta_rail"] = 0.0
+        as_cfg["intraday_bias"]["AWT"]["theta_rail"] = 0.0
+        ev_as = evaluate_meeting(as_raw, as_cfg)
+        as_leg = next((l for l in ev_as["meeting_deployment"]["triple_trio"]["legs"] if l["race_no"] == as_race["race_no"]), None)
+        if as_leg:
+            self.assertIsNotNone(as_leg["anti_stack_note_zh"])
+            top2_draws = [as_leg["banker"]["draw"], as_leg["legs"][0]["draw"]]
+            self.assertFalse(all(d <= 2 for d in top2_draws))
+
+
 
 
 @unittest.skipUnless(HAS_HTTPX, "httpx not installed; HTTP API tests run via live server verification")

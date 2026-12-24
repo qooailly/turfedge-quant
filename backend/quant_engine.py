@@ -1105,6 +1105,589 @@ def compute_intraday_form_summary(
     }
 
 
+def _parse_last6_positions(last6: str) -> List[int]:
+    if not last6:
+        return []
+    import re
+    tokens = [tok.strip() for tok in re.split(r"[/\s,;-]+", str(last6).upper()) if tok.strip()]
+    out: List[int] = []
+    for tok in tokens:
+        if tok.isdigit():
+            n = int(tok)
+            if 1 <= n <= 16:
+                out.append(n)
+        elif tok in ("PU", "UR", "FE", "DNF"):
+            out.append(12)
+    return out
+
+
+def _median_num(vals: List[float], fallback: float) -> float:
+    if not vals:
+        return fallback
+    s = sorted(vals)
+    mid = len(s) // 2
+    return float(s[mid]) if len(s) % 2 == 1 else (float(s[mid - 1]) + float(s[mid])) / 2.0
+
+
+def _pos_score_value(pos: int) -> float:
+    if pos == 1:
+        return 1.0
+    if pos == 2:
+        return 0.82
+    if pos == 3:
+        return 0.68
+    if pos == 4:
+        return 0.52
+    if pos == 5:
+        return 0.38
+    if pos == 6:
+        return 0.28
+    if pos <= 9:
+        return 0.15
+    return 0.02
+
+
+def _is_front_style(grp: str) -> bool:
+    return grp in ("Lead", "Stalk")
+
+
+def _is_purton_or_chadwick(r: Dict[str, Any]) -> bool:
+    jz = str(r.get("jockey_zh") or "")
+    je = str(r.get("jockey") or "").lower()
+    return ("潘頓" in jz) or ("蔡明紹" in jz) or ("purton" in je) or ("chadwick" in je)
+
+
+def detect_draw_cliff(
+    finished_results: Optional[List[Dict[str, Any]]],
+    before_race_no: int,
+    track_bucket: str,
+) -> Dict[str, Any]:
+    """Detect >=2 consecutive finished races in same bucket with inner (1-3) or outer (9+) top-3 shutout."""
+    none_info = {
+        "status": "NONE",
+        "streak": 0,
+        "bucket": track_bucket,
+        "penalty_pts": 0.0,
+        "note_zh": "無明顯檔位斷層",
+        "note_en": "No draw cliff detected",
+    }
+    if not finished_results:
+        return none_info
+
+    eligible = []
+    for res in finished_results:
+        if int(res.get("race_no", 999)) >= before_race_no:
+            continue
+        is_str = (
+            str(res.get("venue") or "").upper() == "ST"
+            and res.get("surface") == "Turf"
+            and int(res.get("distance") or 0) == 1000
+        )
+        bucket = "Turf_Straight" if is_str else str(res.get("surface") or "Turf")
+        if bucket != track_bucket:
+            continue
+        valid = [f for f in (res.get("finishers") or []) if f.get("pos") is not None and int(f["pos"]) >= 1]
+        if len(valid) >= 6:
+            eligible.append((int(res.get("race_no", 0)), valid))
+    eligible.sort(key=lambda x: x[0])
+
+    if len(eligible) < 2:
+        return none_info
+
+    inner_shutout = 0
+    for _, valid in reversed(eligible):
+        has_inner = any(f.get("draw") is not None and 1 <= int(f["draw"]) <= 3 for f in valid)
+        if not has_inner:
+            continue
+        top3 = [f for f in valid if int(f["pos"]) <= 3]
+        inner_hit = any(f.get("draw") is not None and 1 <= int(f["draw"]) <= 3 for f in top3)
+        if not inner_hit:
+            inner_shutout += 1
+        else:
+            break
+
+    outer_shutout = 0
+    for _, valid in reversed(eligible):
+        has_outer = any(f.get("draw") is not None and int(f["draw"]) >= 9 for f in valid)
+        if not has_outer:
+            continue
+        top3 = [f for f in valid if int(f["pos"]) <= 3]
+        outer_hit = any(f.get("draw") is not None and int(f["draw"]) >= 9 for f in top3)
+        if not outer_hit:
+            outer_shutout += 1
+        else:
+            break
+
+    if inner_shutout >= 2:
+        return {
+            "status": "INNER_DEAD",
+            "streak": inner_shutout,
+            "bucket": track_bucket,
+            "penalty_pts": -1.75,
+            "note_zh": f"連續 {inner_shutout} 場 1–3 檔斷層全滅（強制扣 1.75 分並剔出膽位）",
+            "note_en": f"{inner_shutout}-race inner-draw (1-3) shutout cliff (-1.75 pts, banker excluded)",
+        }
+    if outer_shutout >= 2:
+        return {
+            "status": "OUTER_DEAD",
+            "streak": outer_shutout,
+            "bucket": track_bucket,
+            "penalty_pts": -1.75,
+            "note_zh": f"連續 {outer_shutout} 場外檔（9+ 檔）斷層全滅（強制扣 1.75 分並剔出膽位）",
+            "note_en": f"{outer_shutout}-race outer-draw (9+) shutout cliff (-1.75 pts, banker excluded)",
+        }
+    return none_info
+
+
+def _evaluate_race_six_d(
+    runners: List[Dict[str, Any]],
+    raw_race: Dict[str, Any],
+    telemetry: Dict[str, Any],
+    is_straight: bool,
+    draw_cliff: Dict[str, Any],
+    config: Dict[str, Any],
+) -> Dict[str, Any]:
+    """Strictly blind 6D 12-point scoring first; post-reveal overlay & flags never alter dims/total_12/blind_rank."""
+    import re
+
+    field_size = max(len(runners), 1)
+    med_rtg = _median_num([float(r["official_rating"]) for r in runners if (r.get("official_rating") or 0) > 0], 52.0)
+    med_wt = _median_num([float(r["wt"]) for r in runners if (r.get("wt") or 0) > 0], 125.0)
+    front_cnt = sum(
+        1.0 if r.get("style_group") == "Lead" else (0.5 if r.get("style_group") == "Stalk" else 0.0)
+        for r in runners
+    )
+    pace_env = "SLOW" if front_cnt <= 2.2 else ("FAST" if front_cnt >= 4.2 else "NORMAL")
+    wind_regime = str((telemetry or {}).get("wind_regime") or "CALM")
+    wind_kph = float((telemetry or {}).get("wind_kph") if (telemetry or {}).get("wind_kph") is not None else (raw_race.get("wind_kph") or 0.0))
+    humidity_pct = (telemetry or {}).get("humidity_pct")
+    surface = str(raw_race.get("surface") or "Turf")
+    distance = int(raw_race.get("distance") or 0)
+
+    # === STAGE 1 (STRICTLY BLIND): ZERO READS OF ODDS / p_public / p_final / EV ===
+    blind_items: List[Dict[str, Any]] = []
+    for r in runners:
+        positions = _parse_last6_positions(str(r.get("last_6_runs") or ""))
+        recent3 = list(reversed(positions[-3:]))
+        if len(recent3) == 1:
+            form_ratio = _pos_score_value(recent3[0])
+        elif len(recent3) == 2:
+            form_ratio = 0.62 * _pos_score_value(recent3[0]) + 0.38 * _pos_score_value(recent3[1])
+        elif len(recent3) >= 3:
+            form_ratio = (
+                0.50 * _pos_score_value(recent3[0])
+                + 0.30 * _pos_score_value(recent3[1])
+                + 0.20 * _pos_score_value(recent3[2])
+            )
+        else:
+            form_ratio = 0.32
+
+        rtg = float(r.get("official_rating") or med_rtg)
+        rtg_part = _clamp((rtg - med_rtg) * 0.045, -0.40, 0.55)
+        base_part = _clamp(float(r["stage1_components"]["base_form_vs_par"]) * 0.14, -0.50, 0.70)
+        rtg_drop = 0.15 if float(r.get("rating_delta") or 0) < 0 else 0.0
+        d1 = round(_clamp(0.45 + form_ratio * 1.45 + rtg_part + base_part + rtg_drop, 0.0, 3.0), 2)
+
+        # D2: Pace + Empirical/Static Track + HKO Wind/Humidity + Draw Cliff
+        grp = str(r.get("style_group") or "Mid")
+        d2_raw = 1.45
+        if pace_env == "SLOW":
+            d2_raw += 0.45 if grp == "Lead" else (0.25 if grp == "Stalk" else (-0.05 if grp == "Mid" else -0.35))
+        elif pace_env == "FAST":
+            d2_raw += 0.40 if grp == "Closer" else (0.15 if grp == "Mid" else (-0.05 if grp == "Stalk" else -0.35))
+        else:
+            d2_raw += 0.15 if grp == "Stalk" else (0.10 if grp == "Lead" else (0.05 if grp == "Mid" else 0.0))
+
+        intraday = r["intraday_adj_breakdown"]
+        d2_raw += _clamp((float(intraday["live_rail_adj"]) + float(intraday["live_pace_adj"])) * 0.35, -0.75, 0.75)
+        d2_raw += _clamp(float(intraday["static_spatial"]) * 0.15, -0.30, 0.30)
+
+        draw_no = int(r.get("draw") or 1)
+        if surface == "Turf" and wind_kph >= 8.0:
+            if wind_regime == "HEADWIND":
+                d2_raw += 0.25 if grp == "Closer" else (0.10 if grp == "Mid" else (-0.25 if grp == "Lead" else 0.0))
+            elif wind_regime == "TAILWIND":
+                d2_raw += 0.25 if grp == "Lead" else (0.12 if grp == "Stalk" else (-0.20 if grp == "Closer" else 0.0))
+            elif wind_regime == "CROSSWIND":
+                d2_raw += 0.08 if 1 <= draw_no <= 4 else -0.08
+
+        heavy_stayer_wet = (
+            humidity_pct is not None
+            and float(humidity_pct) >= 80.0
+            and distance >= 1600
+            and float(r.get("horse_weight") or 0) >= 1150.0
+        )
+        if heavy_stayer_wet:
+            d2_raw -= 0.30
+
+        anti_bias_excluded = (
+            (draw_cliff["status"] == "INNER_DEAD" and 1 <= draw_no <= 3)
+            or (draw_cliff["status"] == "OUTER_DEAD" and draw_no >= 9)
+        )
+        if anti_bias_excluded:
+            d2_raw += float(draw_cliff["penalty_pts"])
+        d2 = round(_clamp(d2_raw, 0.0, 3.0), 2)
+
+        # D3: Trial / Trackwork / Gear / Conditional Body Weight
+        d3_raw = 0.85
+        bt_pos_str = str((r.get("advanced_profile") or {}).get("bt_pos") or "")
+        bt_m = re.match(r"^(\d+)", bt_pos_str)
+        if bt_m:
+            bt_pos = int(bt_m.group(1))
+            if bt_pos == 1:
+                d3_raw += 0.42
+            elif bt_pos == 2:
+                d3_raw += 0.28
+            elif bt_pos == 3:
+                d3_raw += 0.18
+            elif bt_pos <= 5:
+                d3_raw += 0.08
+
+        gear_str = str(r.get("gear") or "")
+        if re.search(r"(B1|CP1|V1|BO1)", gear_str):
+            d3_raw += 0.25
+        elif re.search(r"(B2|CP2|V2)", gear_str):
+            d3_raw += 0.12
+        elif re.search(r"(B-|CP-|V-)", gear_str):
+            d3_raw += 0.08
+
+        days = int(r.get("days_since_last_run") or 0)
+        if 14 <= days <= 35:
+            d3_raw += 0.22
+        elif 35 < days <= 60:
+            d3_raw += 0.06
+        elif days > 90:
+            d3_raw -= 0.30
+        elif days == 0:
+            d3_raw -= 0.15
+
+        last2_dd = len(positions) >= 2 and positions[-1] >= 10 and positions[-2] >= 10
+        last_top4 = len(positions) >= 1 and positions[-1] <= 4
+        bwd = float(r.get("body_weight_delta") or 0)
+        weight_signal = "NORMAL"
+        if bwd <= -20 and last2_dd:
+            weight_signal = "HEALTH_DROP"
+            d3_raw -= 0.55
+        elif bwd <= -20 and last_top4:
+            weight_signal = "TRIMMED_FIT"
+            d3_raw += 0.12
+        elif bwd >= 25:
+            d3_raw -= 0.12
+
+        vet = r.get("vet_summary") or {}
+        if vet.get("epistaxis_prior"):
+            d3_raw -= 0.45
+        elif vet.get("ihr_within_180d"):
+            d3_raw -= 0.25
+        d3_raw += _clamp(float(r.get("drafting_incident_adj") or 0.0) * 0.15, -0.15, 0.25)
+        d3 = round(_clamp(d3_raw, 0.0, 2.0), 2)
+
+        # D4: Jockey/Trainer Combination & Causal Intraday O/E Form
+        j_form = float(intraday.get("jockey_form_adj") or 0.0)
+        t_form = float(intraday.get("trainer_form_adj") or 0.0)
+        # Note: in backend evaluate_meeting, connection_surface_delta already had j_adj + t_adj added in runners_copy,
+        # so subtract j_form + t_form to avoid double-counting and match worker/src/quantEngine.ts exactly!
+        base_conn = float(r.get("connection_surface_delta") or 0.0) - j_form - t_form
+        d4_base = 0.85 + _clamp(base_conn * 0.28, -0.35, 0.65)
+        d4_form = _clamp((j_form + t_form) * 0.45, -0.55, 0.65)
+        claim = int(r.get("claim_lbs") or 0)
+        claim_bonus = 0.18 if claim >= 7 else (0.12 if claim >= 5 else (0.06 if claim >= 2 else 0.0))
+        d4 = round(_clamp(d4_base + d4_form + claim_bonus, 0.0, 2.0), 2)
+
+        # D5: Going + Distance / Surface Affinity
+        orth_going = float(r["orthogonal_residuals"]["resid_going"])
+        d5 = round(
+            _clamp(
+                0.50 + _clamp((float(r.get("resid_dist") or 0.0) + float(r.get("resid_surface") or 0.0) + orth_going) * 0.16, -0.45, 0.48),
+                0.0,
+                1.0,
+            ),
+            2,
+        )
+
+        # D6: Weight + Draw
+        norm_draw = (draw_no - 1) / max(field_size - 1, 1)
+        wt_adv = _clamp((med_wt - float(r.get("wt") or med_wt)) * 0.025, -0.22, 0.22)
+        draw_adv = (norm_draw - 0.35) * 0.40 if is_straight else (0.48 - norm_draw) * 0.42
+        d6 = round(_clamp(0.50 + wt_adv + draw_adv, 0.0, 1.0), 2)
+
+        total_12 = round(d1 + d2 + d3 + d4 + d5 + d6, 2)
+        qual_tier = "HIGH" if (total_12 >= 7.5 and d1 >= 1.5) else ("MEDIUM" if total_12 >= 5.5 else "LOW")
+
+        ev_parts = [
+            f"近績{d1:.1f}",
+            f"步跑{d2:.1f}{'(斷層扣分)' if anti_bias_excluded else ''}",
+            f"狀態{d3:.1f}{'(暴跌警)' if weight_signal == 'HEALTH_DROP' else ('(收身)' if weight_signal == 'TRIMMED_FIT' else '')}",
+            f"騎練{d4:.1f}",
+            f"地途{d5:.1f}",
+            f"磅檔{d6:.1f}",
+        ]
+        if heavy_stayer_wet:
+            ev_parts.append("高濕重磅長途")
+
+        blind_items.append({
+            "r": r,
+            "dims": {
+                "form_class": d1,
+                "pace_track_weather": d2,
+                "trial_gear_fitness": d3,
+                "jockey_trainer": d4,
+                "going_distance": d5,
+                "weight_draw": d6,
+            },
+            "total_12": total_12,
+            "qual_tier": qual_tier,
+            "anti_bias_excluded": anti_bias_excluded,
+            "weight_signal": weight_signal,
+            "evidence_zh": " · ".join(ev_parts),
+        })
+
+    # Sort strictly by blind 6D score (NO odds!)
+    blind_ordered = sorted(
+        blind_items,
+        key=lambda it: (
+            -it["total_12"],
+            -it["dims"]["form_class"],
+            -it["dims"]["pace_track_weather"],
+            int(it["r"]["horse_no"]),
+        ),
+    )
+    blind_rank_by_no = {int(it["r"]["horse_no"]): idx + 1 for idx, it in enumerate(blind_ordered)}
+
+    # === STAGE 2 (POST-REVEAL): NEVER MODIFIES dims / total_12 / blind_rank ===
+    cls_str = f"{raw_race.get('class', '')} {raw_race.get('class_zh', '')}"
+    strict_reasons: List[str] = []
+    if surface == "AWT":
+        strict_reasons.append("全天候泥地")
+    if distance >= 1800:
+        strict_reasons.append("長途 ≥1800m")
+    if re.search(r"Class [12]|第一班|第二班|Group|分級", cls_str, re.IGNORECASE):
+        strict_reasons.append("高班／分級賽")
+    if re.search(r"Griffin|新馬|Restricted|條件限制", cls_str, re.IGNORECASE):
+        strict_reasons.append("新馬／條件限制")
+    is_strict = len(strict_reasons) > 0
+
+    top1_score = blind_ordered[0]["total_12"] if blind_ordered else 0.0
+    third_score = blind_ordered[2]["total_12"] if len(blind_ordered) > 2 else top1_score
+    fourth_score = blind_ordered[3]["total_12"] if len(blind_ordered) > 3 else third_score
+    margin_gap_1_3 = round(top1_score - third_score, 2)
+    margin_gap_1_4 = round(top1_score - fourth_score, 2)
+    margin_tier = "ADVANTAGE" if margin_gap_1_3 >= 1.5 else ("TIGHT" if margin_gap_1_4 <= 0.5 else "BALANCED")
+
+    def _model_ev(u: Dict[str, Any]) -> float:
+        return float(u.get("p_model") or 0.0) * max(float(u.get("tote_odds") or 0.0), 1.0)
+
+    viable_val = [u for u in runners if float(u.get("p_model") or 0.0) >= 0.055 and 0.0 < float(u.get("tote_odds") or 0.0) <= 45.0]
+    val_pool = viable_val if len(viable_val) >= 5 else runners
+    value_top3_set = {
+        int(u["horse_no"])
+        for u in sorted(val_pool, key=lambda u: (_model_ev(u), float(u.get("p_model") or 0.0)), reverse=True)[:3]
+    }
+
+    exclude_pc = bool(config.get("exclude_purton_chadwick", False))
+    top1 = blind_ordered[0] if blind_ordered else None
+    opinion_banker_no: Optional[int] = None
+    opinion_reason_zh: Optional[str] = None
+    official_banker_no: Optional[int] = None
+
+    def _passes_qual(it: Dict[str, Any]) -> bool:
+        return it["qual_tier"] == "HIGH" if is_strict else it["qual_tier"] != "LOW"
+
+    if top1:
+        top1_odds = float(top1["r"].get("tote_odds") or 0.0)
+        top1_pc = exclude_pc and _is_purton_or_chadwick(top1["r"])
+        top1_overheat = 0.0 < top1_odds <= 3.0
+        if top1_pc or top1["anti_bias_excluded"] or top1_overheat or not _passes_qual(top1):
+            opinion_banker_no = int(top1["r"]["horse_no"])
+            if top1_pc:
+                opinion_reason_zh = "香港盤騎師限制（潘頓／蔡明紹）"
+            elif top1["anti_bias_excluded"]:
+                opinion_reason_zh = "逆當日檔位斷層（強制剔出膽位）"
+            elif top1_overheat:
+                opinion_reason_zh = f"獨贏 {top1_odds:.1f} 倍（≤3.0 過熱，唔作正式膽）"
+            else:
+                opinion_reason_zh = "嚴審賽事質素未過閘"
+
+            for cand in blind_ordered[:4]:
+                cno = int(cand["r"]["horse_no"])
+                if cno == int(top1["r"]["horse_no"]):
+                    continue
+                if cand["anti_bias_excluded"]:
+                    continue
+                if exclude_pc and _is_purton_or_chadwick(cand["r"]):
+                    continue
+                if float(cand["r"].get("tote_odds") or 0.0) > 3.0 and _passes_qual(cand):
+                    official_banker_no = cno
+                    break
+        else:
+            official_banker_no = int(top1["r"]["horse_no"])
+
+    primary_item = (
+        next((it for it in blind_ordered if int(it["r"]["horse_no"]) == official_banker_no), None)
+        or next((it for it in blind_ordered if int(it["r"]["horse_no"]) == opinion_banker_no), None)
+        or top1
+    )
+
+    knife_cands = [
+        it for it in blind_ordered[:5]
+        if int(it["r"]["horse_no"]) not in (official_banker_no, opinion_banker_no) and it["qual_tier"] != "LOW"
+    ]
+    knife_fb = knife_cands if knife_cands else [
+        it for it in blind_ordered[:5]
+        if int(it["r"]["horse_no"]) != official_banker_no and it["qual_tier"] != "LOW"
+    ]
+
+    knife_no: Optional[int] = None
+    knife_complementary = False
+    if knife_fb and primary_item:
+        p_front = _is_front_style(str(primary_item["r"].get("style_group") or "Mid"))
+
+        def _knife_score(it: Dict[str, Any]) -> float:
+            comp = _is_front_style(str(it["r"].get("style_group") or "Mid")) != p_front
+            return it["total_12"] + (0.35 if comp else 0.0) - (1.5 if it["anti_bias_excluded"] else 0.0)
+
+        best_k = max(knife_fb, key=_knife_score)
+        knife_no = int(best_k["r"]["horse_no"])
+        knife_complementary = _is_front_style(str(best_k["r"].get("style_group") or "Mid")) != p_front
+
+    smart_place_nos: List[int] = []
+    dual_resonance_nos: List[int] = []
+    drift_by_no: Dict[int, bool] = {}
+    mode = str(config.get("mode") or "Mode B")
+    lock_win = ((raw_race.get("pre_race_lock") or {}).get("final_odds") or {}).get("win") or {}
+
+    for it in blind_ordered:
+        r = it["r"]
+        hno = int(r["horse_no"])
+        br = blind_rank_by_no.get(hno, 99)
+        t_odds = float(r.get("tote_odds") or 0.0)
+        p_odds = r.get("place_odds")
+        smart_place = t_odds >= 6.0 and p_odds is not None and 0.0 < float(p_odds) <= 2.0
+        ref_odds = float(lock_win.get(str(hno)) or r.get("t30_odds") or r.get("open_odds") or t_odds)
+        late_drift_5 = mode != "Mode A" and ref_odds > 1.05 and (t_odds / ref_odds) > 1.0526
+        dual_res = br <= 3 and hno in value_top3_set
+
+        if smart_place:
+            smart_place_nos.append(hno)
+        if dual_res:
+            dual_resonance_nos.append(hno)
+        drift_by_no[hno] = late_drift_5
+
+        if hno == official_banker_no:
+            role = "OFFICIAL_BANKER"
+        elif hno == opinion_banker_no:
+            role = "OPINION_BANKER"
+        elif hno == knife_no:
+            role = "COMPLEMENTARY_KNIFE"
+        elif smart_place:
+            role = "SMART_PLACE_LEG"
+        elif br <= 3:
+            role = "FOCUS3"
+        else:
+            role = "NONE"
+
+        r["six_d"] = {
+            "dims": it["dims"],
+            "total_12": it["total_12"],
+            "blind_rank": br,
+            "qual_tier": it["qual_tier"],
+            "anti_bias_excluded": it["anti_bias_excluded"],
+            "smart_place_flag": smart_place,
+            "late_drift_5pct": late_drift_5,
+            "dual_resonance": dual_res,
+            "six_d_role": role,
+            "weight_signal": it["weight_signal"],
+            "evidence_zh": it["evidence_zh"],
+        }
+
+    stake_anchor = (
+        next((it for it in blind_ordered if int(it["r"]["horse_no"]) == official_banker_no), None)
+        or next((it for it in blind_ordered if int(it["r"]["horse_no"]) == knife_no), None)
+    )
+    anchor_odds = float(stake_anchor["r"].get("tote_odds") or 0.0) if stake_anchor else 0.0
+    if margin_gap_1_3 >= 1.2 and anchor_odds >= 4.5:
+        overlay_tier = "HIGH"
+    elif (margin_gap_1_4 <= 0.8 and 3.1 <= anchor_odds <= 4.2) or (0.0 < anchor_odds <= 3.0):
+        overlay_tier = "LOW"
+    else:
+        overlay_tier = "MEDIUM"
+
+    banker_drift = official_banker_no is not None and bool(drift_by_no.get(official_banker_no))
+    knife_drift = knife_no is not None and bool(drift_by_no.get(knife_no))
+    drift_warning_zh: Optional[str] = None
+    if banker_drift or knife_drift:
+        names = []
+        if banker_drift:
+            names.append(f"正式膽 #{official_banker_no}")
+        if knife_drift:
+            names.append(f"刀 #{knife_no}")
+        drift_warning_zh = f"{'、'.join(names)} 回飛 >5%（減注唔換馬）"
+
+    if official_banker_no is None and knife_no is None:
+        structure, suggested_stake = "PASS", 0
+    elif margin_tier == "TIGHT" and overlay_tier == "LOW":
+        structure, suggested_stake = "PASS", 0
+    elif official_banker_no is not None and knife_no is not None:
+        if margin_tier == "TIGHT":
+            structure, suggested_stake = "knife", 20
+        else:
+            structure, suggested_stake = "knife+banker", 40
+    elif official_banker_no is not None:
+        structure, suggested_stake = "banker", 20
+    else:
+        structure, suggested_stake = "knife", 20
+
+    if suggested_stake > 0 and (overlay_tier == "LOW" or banker_drift or knife_drift):
+        suggested_stake = max(10, int(round((suggested_stake * 0.5) / 10.0) * 10))
+
+    focus3_nos = [int(it["r"]["horse_no"]) for it in blind_ordered[:3]]
+    focus3_winner_hit: Optional[bool] = None
+    structure_hole_zh: Optional[str] = None
+    off_top4 = (raw_race.get("official_result") or {}).get("top4") or []
+    if off_top4:
+        winner_no = int(off_top4[0])
+        top3_set = {int(x) for x in off_top4[:3]}
+        top4_set = {int(x) for x in off_top4[:4]}
+        focus3_winner_hit = winner_no in focus3_nos
+        banker_item = next((it for it in blind_ordered if int(it["r"]["horse_no"]) == official_banker_no), None)
+        banker_hit = official_banker_no is not None and official_banker_no == winner_no
+        knife_top3 = knife_no is not None and knife_no in top3_set
+        opinion_top3 = opinion_banker_no is not None and opinion_banker_no in top3_set
+        if not banker_hit and not knife_top3:
+            if banker_item and banker_item["anti_bias_excluded"]:
+                structure_hole_zh = "逆當日跑道偏差"
+            elif opinion_top3 and knife_no is not None and knife_no not in top4_set:
+                structure_hole_zh = "意見膽中／入但次選飛"
+            elif margin_tier == "TIGHT" and suggested_stake >= 40:
+                structure_hole_zh = "混戰場未縮注"
+            elif official_banker_no is not None and official_banker_no in top3_set and knife_no is not None and knife_no not in top4_set:
+                structure_hole_zh = "有膽冇腳"
+            elif not focus3_winner_hit:
+                structure_hole_zh = "Focus3 漏頭馬"
+
+    return {
+        "margin_gap_1_3": margin_gap_1_3,
+        "margin_gap_1_4": margin_gap_1_4,
+        "margin_tier": margin_tier,
+        "overlay_tier": overlay_tier,
+        "structure": structure,
+        "suggested_stake_hkd": suggested_stake,
+        "strict_gate_reasons_zh": strict_reasons,
+        "official_banker_no": official_banker_no,
+        "opinion_banker_no": opinion_banker_no,
+        "opinion_reason_zh": opinion_reason_zh,
+        "knife_no": knife_no,
+        "knife_complementary": knife_complementary,
+        "smart_place_nos": smart_place_nos,
+        "dual_resonance_nos": dual_resonance_nos,
+        "focus3_nos": focus3_nos,
+        "drift_warning_zh": drift_warning_zh,
+        "draw_cliff": draw_cliff,
+        "focus3_winner_hit": focus3_winner_hit,
+        "structure_hole_zh": structure_hole_zh,
+    }
+
+
 def evaluate_meeting(
     raw_meeting: Dict[str, Any],
     config: Dict[str, Any],
@@ -1154,6 +1737,7 @@ def evaluate_meeting(
             "theta_pace": round(_clamp(float(manual_bias.get("theta_pace", 0.0)) + float(emp_surf.get("theta_pace", 0.0)), -1.0, 1.0), 3),
         }
         race_form = compute_intraday_form_summary(finished_results, before_race_no=race_no) if finished_results else None
+        draw_cliff = detect_draw_cliff(finished_results, race_no, track_bucket)
 
         runners_copy = []
         for r in raw_race["runners"]:
@@ -1210,6 +1794,14 @@ def evaluate_meeting(
 
         matrices = _build_exotic_matrices(stage2_runners, stern_final, stern_public, raw_race)
         strategy = select_strategy_and_optimize_portfolio(raw_race, stage2_runners, matrices, config)
+        six_d_summary = _evaluate_race_six_d(
+            stage2_runners,
+            raw_race,
+            raw_meeting.get("telemetry") or {},
+            is_straight,
+            draw_cliff,
+            config,
+        )
 
         ranked_p = sorted(enumerate(stage2_runners), key=lambda pair: p_final_vec[pair[0]], reverse=True)
         b_idx, banker_r = ranked_p[0]
@@ -1285,6 +1877,7 @@ def evaluate_meeting(
             "runners": stage2_runners,
             "exotic_matrix": matrices,
             "deployment": race_deployment,
+            "six_d_summary": six_d_summary,
         })
 
     # Enforce meeting-level daily capital cap proportionally across armed stakes
@@ -1356,6 +1949,8 @@ def evaluate_meeting(
             "p_top3": u["p_top3"],
             "expected_value": u["expected_value"],
             "is_faded_fav": "FADED_FAV" in (u.get("tags") or []),
+            "draw": u["draw"],
+            "six_d_total": (u.get("six_d") or {}).get("total_12"),
         }
 
     six_up_legs = []
@@ -1363,6 +1958,8 @@ def evaluate_meeting(
     compact_hit = 1.0
     std_combos = 1
     std_hit = 1.0
+    six_d_combos = 1
+    six_d_hit = 1.0
     for idx, no in enumerate(six_up_nos):
         race = race_map[no]
         by_top2 = sorted(race["runners"], key=lambda u: u["p_top2"], reverse=True)
@@ -1379,11 +1976,30 @@ def evaluate_meeting(
         chit = b["p_top2"] if len(cpicks) == 1 else pair_hit
         std_combos *= 1 if b["horse_no"] == bk["horse_no"] else 2
         std_hit *= pair_hit
+
+        by_six_d = sorted(
+            race["runners"],
+            key=lambda u: (
+                -float((u.get("six_d") or {}).get("total_12") or 0.0),
+                int((u.get("six_d") or {}).get("blind_rank") or 99),
+            ),
+        )
+        sd1 = by_six_d[0]
+        sd2 = by_six_d[1] if len(by_six_d) > 1 else sd1
+        sd1_i = next(i for i, u in enumerate(race["runners"]) if u["horse_no"] == sd1["horse_no"])
+        sd2_i = next(i for i, u in enumerate(race["runners"]) if u["horse_no"] == sd2["horse_no"])
+        sd_overlap = qin_by_race[no][sd1_i][sd2_i] if sd1_i != sd2_i else 0.0
+        sd_pair_hit = sd1["p_top2"] if sd1["horse_no"] == sd2["horse_no"] else _clamp(sd1["p_top2"] + sd2["p_top2"] - sd_overlap, 0.0, 1.0)
+        six_d_combos *= 1 if sd1["horse_no"] == sd2["horse_no"] else 2
+        six_d_hit *= sd_pair_hit
+
         six_up_legs.append({
             "leg_no": idx + 1, "race_no": no, "race_name_zh": race["race_name_zh"], "race_name": race["race_name"],
             "distance": race["distance"], "surface": race["surface"], "rail_config": race["rail_config"], "post_time_hkt": race["post_time_hkt"],
             "banker": _to_pick(b), "backup": _to_pick(bk), "dark_horse": _to_pick(dh) if dh else None,
             "pair_top2_prob": round(pair_hit, 4), "compact_pick_nos": cpicks, "compact_hit_prob": round(chit, 4),
+            "six_d_pair": [_to_pick(sd1), _to_pick(sd2)],
+            "six_d_pair_top2_prob": round(sd_pair_hit, 4),
         })
 
     if sum(1 for leg in six_up_legs if len(leg["compact_pick_nos"]) == 1) < 2 and len(six_up_legs) >= 4:
@@ -1399,7 +2015,39 @@ def evaluate_meeting(
         race = race_map[no]
         by_top3 = sorted(race["runners"], key=lambda u: u["p_top3"], reverse=True)
         b = by_top3[0]
-        lrs = by_top3[1 : min(5, len(by_top3))]
+        lrs = list(by_top3[1 : min(5, len(by_top3))])
+        draw_cliff = (race.get("six_d_summary") or {}).get("draw_cliff") or {"status": "NONE"}
+        theta_rail = float((race.get("intraday_bias") or {}).get("theta_rail") or 0.0)
+        anti_stack_note_zh: Optional[str] = None
+
+        if lrs:
+            def _promote_leg(cand: Dict[str, Any]) -> None:
+                nonlocal lrs
+                filtered = [lr for lr in lrs if lr["horse_no"] != cand["horse_no"]]
+                lrs = ([cand] + filtered)[: min(4, max(0, len(by_top3) - 1))]
+
+            if (theta_rail <= -0.15 or draw_cliff.get("status") == "INNER_DEAD") and int(b["draw"]) <= 4 and int(lrs[0]["draw"]) <= 4:
+                mid_outer = next((u for u in by_top3 if u["horse_no"] != b["horse_no"] and int(u["draw"]) >= 5), None)
+                if mid_outer:
+                    _promote_leg(mid_outer)
+                    anti_stack_note_zh = "外檔偏差防疊：雙膽已納入中／外檔實力馬"
+            elif theta_rail < 0.25 and 1 <= int(b["draw"]) <= 2 and 1 <= int(lrs[0]["draw"]) <= 2:
+                non_inner = next((u for u in by_top3 if u["horse_no"] != b["horse_no"] and int(u["draw"]) >= 4), None)
+                if non_inner:
+                    _promote_leg(non_inner)
+                    anti_stack_note_zh = "防疊檔：未確認極利內欄，已避免 1–2 檔同作雙膽"
+
+        smart_cands = sorted(
+            [u for u in race["runners"] if (u.get("six_d") or {}).get("smart_place_flag")],
+            key=lambda u: float((u.get("six_d") or {}).get("total_12") or 0.0),
+            reverse=True,
+        )
+        selected_set = {b["horse_no"]} | {lr["horse_no"] for lr in lrs}
+        smart_place_included = any(sc["horse_no"] in selected_set for sc in smart_cands)
+        if not smart_place_included and smart_cands and len(lrs) >= 4:
+            lrs = lrs[:-1] + [smart_cands[0]]
+            smart_place_included = True
+
         b_i = next(i for i, u in enumerate(race["runners"]) if u["horse_no"] == b["horse_no"])
         l_is = [next(i for i, u in enumerate(race["runners"]) if u["horse_no"] == lr["horse_no"]) for lr in lrs]
         lhit = _calc_trio_hit_prob(p_finals_by_race[no], b_i, l_is) if len(l_is) >= 2 else 0.0
@@ -1409,6 +2057,8 @@ def evaluate_meeting(
             "class_zh": race["class_zh"], "class": race["class"], "distance": race["distance"],
             "surface": race["surface"], "rail_config": race["rail_config"], "post_time_hkt": race["post_time_hkt"],
             "banker": _to_pick(b), "legs": [_to_pick(x) for x in lrs], "combos": lcombos, "trio_hit_prob": round(lhit, 4),
+            "anti_stack_note_zh": anti_stack_note_zh,
+            "smart_place_included": smart_place_included,
         }
         if leg_no is not None:
             out["leg_no"] = leg_no
@@ -1483,9 +2133,10 @@ def evaluate_meeting(
     watchlist.sort(key=lambda x: x["best_ev"], reverse=True)
     compact_unit = 2 if compact_combos >= 50 else 10
     std_flexi = max(100, std_combos * 2)
+    six_d_flexi = max(100, six_d_combos * 2)
 
     return {
-        "engine_version": "TurfEdge Quant v4.0 (Live T-3m Lock + Official Results Archive + Sectionals)",
+        "engine_version": "TurfEdge Quant v5.0 (Dual Engine: 6D Blind 12pt + Value Dark-Horse + Edge Resilience)",
         "data_mode": raw_meeting.get("data_mode", "OFFLINE_SEED"),
         "meeting_date": raw_meeting["meeting_date"],
         "venue": raw_meeting["venue"],
@@ -1502,6 +2153,7 @@ def evaluate_meeting(
             "kelly_fraction_mult": float(config.get("kelly_fraction_mult", 0.25)),
             "rebate_active": rebate_active,
             "min_ev": min_ev,
+            "exclude_purton_chadwick": bool(config.get("exclude_purton_chadwick", False)),
             "intraday_bias": intraday_map,
         },
         "meeting_summary": {
@@ -1522,6 +2174,7 @@ def evaluate_meeting(
                 "races": six_up_nos, "legs": six_up_legs,
                 "compact": {"combos": compact_combos, "cost_10_hkd": compact_combos * 10, "flexi_unit_hkd": compact_unit, "flexi_total_hkd": compact_combos * compact_unit, "joint_hit_prob": round(compact_hit, 5)},
                 "standard_2x6": {"combos": std_combos, "cost_10_hkd": std_combos * 10, "flexi_unit_hkd": round(std_flexi / max(std_combos, 1), 2), "flexi_total_hkd": std_flexi, "joint_hit_prob": round(std_hit, 5)},
+                "six_d_2x6": {"combos": six_d_combos, "cost_10_hkd": six_d_combos * 10, "flexi_unit_hkd": round(six_d_flexi / max(six_d_combos, 1), 2), "flexi_total_hkd": six_d_flexi, "joint_hit_prob": round(six_d_hit, 5)},
             },
             "triple_trio": {"races": tt_nos, "legs": tt_legs, "total_combos": tt_combos, "cost_10_hkd": tt_combos * 10, "flexi_unit_hkd": 2, "flexi_total_hkd": max(100, tt_combos * 2), "joint_hit_prob": round(tt_hit, 6)},
             "double_trio": dt_items,

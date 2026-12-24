@@ -56,6 +56,7 @@ class LockRequest(BaseModel):
     turf_pace: Optional[float] = 0.0
     awt_rail: Optional[float] = 0.0
     awt_pace: Optional[float] = 0.0
+    exclude_pc: Optional[bool] = False
 
 
 class AppState:
@@ -210,6 +211,7 @@ def _build_meeting_config(
     turf_pace: float,
     awt_rail: float,
     awt_pace: float,
+    exclude_pc: bool = False,
 ) -> Dict[str, Any]:
     return {
         "mode": mode,
@@ -218,6 +220,7 @@ def _build_meeting_config(
         "kelly_fraction_mult": max(0.05, min(1.0, kelly)),
         "rebate_active": rebate,
         "min_ev": max(1.00, min(1.35, min_ev)),
+        "exclude_purton_chadwick": bool(exclude_pc),
         "intraday_bias": {
             "Turf": {"theta_rail": round(max(-1.0, min(1.0, turf_rail)), 2), "theta_pace": round(max(-1.0, min(1.0, turf_pace)), 2)},
             "AWT": {"theta_rail": round(max(-1.0, min(1.0, awt_rail)), 2), "theta_pace": round(max(-1.0, min(1.0, awt_pace)), 2)},
@@ -347,9 +350,10 @@ def get_meeting(
     turf_pace: float = Query(default=0.0),
     awt_rail: float = Query(default=0.0),
     awt_pace: float = Query(default=0.0),
+    exclude_pc: bool = Query(default=False),
 ) -> Response:
     config = _build_meeting_config(
-        mode, bankroll, daily_cap, kelly, rebate, min_ev, turf_rail, turf_pace, awt_rail, awt_pace
+        mode, bankroll, daily_cap, kelly, rebate, min_ev, turf_rail, turf_pace, awt_rail, awt_pace, exclude_pc
     )
     etag, body, was_hit = _compute_meeting_cached(config)
     headers = {
@@ -504,6 +508,7 @@ def admin_lock_t2m(
         turf_pace=body.turf_pace or 0.0,
         awt_rail=body.awt_rail or 0.0,
         awt_pace=body.awt_pace or 0.0,
+        exclude_pc=bool(body.exclude_pc),
     )
     overlays = state.storage.get_overlays()
     evaluated = evaluate_meeting(state.raw_meeting, cfg, custom_overlays=overlays)

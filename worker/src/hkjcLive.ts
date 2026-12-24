@@ -4,6 +4,8 @@ const HKJC_GRAPHQL_URL = "https://info.cld.hkjc.com/graphql/base/";
 const HKJC_RACECARD_ZH_URL = "https://racing.hkjc.com/zh-hk/local/information/racecard";
 const HKO_WEATHER_URL =
   "https://data.weather.gov.hk/weatherAPI/opendata/weather.php?dataType=rhrread&lang=tc";
+const HKO_WIND_CSV_URL =
+  "https://data.weather.gov.hk/weatherAPI/hko_data/regional-weather/latest_10min_wind_uc.csv";
 
 const USER_AGENT =
   "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36";
@@ -552,8 +554,22 @@ function buildRunners(
     const days = r.days_since_last_run;
     const recencyAdj =
       days === 0 ? -0.5 : days >= 14 && days <= 35 ? 0.6 : days <= 60 ? 0.1 : days > 90 ? -1.1 : -0.2;
-    const wtSwing = Math.abs(r.body_weight_delta);
-    const wtAdj = wtSwing > 22 ? -0.7 : wtSwing > 15 ? -0.3 : 0.0;
+    const last2DoubleDigit =
+      positions.length >= 2 &&
+      positions[positions.length - 1] >= 10 &&
+      positions[positions.length - 2] >= 10;
+    let wtAdj = 0.0;
+    if (r.body_weight_delta <= -20) {
+      if (last2DoubleDigit) {
+        wtAdj = -0.85;
+      } else if (positions.length > 0 && positions[positions.length - 1] <= 4) {
+        wtAdj = 0.15;
+      } else {
+        wtAdj = 0.0;
+      }
+    } else if (r.body_weight_delta >= 25) {
+      wtAdj = -0.25;
+    }
     const lifecycleBase = Math.round((ageAdj + recencyAdj + wtAdj) * 100) / 100;
 
     const triggers: string[] = [];
@@ -669,40 +685,150 @@ interface HkoResponse {
   updateTime?: string;
 }
 
-export async function fetchHkoWeather() {
+function classifyStraightWind(
+  venue: string,
+  dirZh: string | null,
+  meanKph: number | null,
+): { regime: "HEADWIND" | "TAILWIND" | "CROSSWIND" | "CALM"; regime_zh: string } {
+  const dir = (dirZh ?? "").trim();
+  const spd = meanKph ?? 0;
+  if (spd < 8 || !dir) return { regime: "CALM", regime_zh: "微風" };
+  if (venue === "ST") {
+    if (dir === "北" || dir === "東北") return { regime: "HEADWIND", regime_zh: "逆風利後上" };
+    if (dir === "南" || dir === "西南") return { regime: "TAILWIND", regime_zh: "順風利放頭" };
+    if (spd >= 15) return { regime: "CROSSWIND", regime_zh: "側風影響平衡" };
+    return { regime: "CALM", regime_zh: "側微風" };
+  }
+  if (dir === "東" || dir === "東北") return { regime: "HEADWIND", regime_zh: "逆風利後上" };
+  if (dir === "西" || dir === "西南") return { regime: "TAILWIND", regime_zh: "順風利放頭" };
+  if (spd >= 15) return { regime: "CROSSWIND", regime_zh: "側風影響平衡" };
+  return { regime: "CALM", regime_zh: "側微風" };
+}
+
+async function fetchHkoWind(venue: string): Promise<{
+  wind_dir_zh: string | null;
+  wind_kph: number | null;
+  wind_gust_kph: number | null;
+  wind_regime: "HEADWIND" | "TAILWIND" | "CROSSWIND" | "CALM";
+  wind_regime_zh: string;
+}> {
+  const ac = new AbortController();
+  const timer = setTimeout(() => ac.abort(), 3500);
   try {
-    const resp = await fetch(HKO_WEATHER_URL, { headers: { "User-Agent": USER_AGENT } });
-    if (!resp.ok) throw new Error(`HKO HTTP ${resp.status}`);
-    const data = (await resp.json()) as HkoResponse;
-    const temp = data.temperature?.data?.find((x) => (x.place ?? "").includes("沙田"))?.value ?? null;
-    const rain = data.rainfall?.data?.find((x) => (x.place ?? "").includes("沙田"))?.max ?? 0;
+    const resp = await fetch(HKO_WIND_CSV_URL, {
+      headers: { "User-Agent": USER_AGENT },
+      signal: ac.signal,
+    });
+    if (!resp.ok) throw new Error(`HKO Wind HTTP ${resp.status}`);
+    const csv = (await resp.text()).replace(/^\uFEFF/, "");
+    const target = venue === "ST" ? "沙田" : "京士柏";
+    for (const line of csv.split(/\r?\n/)) {
+      const cols = line.split(",").map((s) => s.trim());
+      if (cols.length >= 4 && cols[1] === target) {
+        const dirZh = cols[2] || null;
+        const meanVal = Number(cols[3]);
+        const gustVal = cols[4] ? Number(cols[4]) : NaN;
+        const windKph = Number.isFinite(meanVal) ? meanVal : null;
+        const gustKph = Number.isFinite(gustVal) ? gustVal : null;
+        const { regime, regime_zh } = classifyStraightWind(venue, dirZh, windKph);
+        return {
+          wind_dir_zh: dirZh,
+          wind_kph: windKph,
+          wind_gust_kph: gustKph,
+          wind_regime: regime,
+          wind_regime_zh: regime_zh,
+        };
+      }
+    }
+  } catch {
+    // Non-fatal fallback
+  } finally {
+    clearTimeout(timer);
+  }
+  return {
+    wind_dir_zh: null,
+    wind_kph: null,
+    wind_gust_kph: null,
+    wind_regime: "CALM",
+    wind_regime_zh: "微風",
+  };
+}
+
+export async function fetchHkoWeather(venue = "ST") {
+  const [wxRes, windRes] = await Promise.allSettled([
+    (async () => {
+      const ac = new AbortController();
+      const timer = setTimeout(() => ac.abort(), 4500);
+      try {
+        const resp = await fetch(HKO_WEATHER_URL, { headers: { "User-Agent": USER_AGENT }, signal: ac.signal });
+        if (!resp.ok) throw new Error(`HKO HTTP ${resp.status}`);
+        return (await resp.json()) as HkoResponse;
+      } finally {
+        clearTimeout(timer);
+      }
+    })(),
+    fetchHkoWind(venue),
+  ]);
+
+  const wind =
+    windRes.status === "fulfilled"
+      ? windRes.value
+      : {
+          wind_dir_zh: null,
+          wind_kph: null,
+          wind_gust_kph: null,
+          wind_regime: "CALM" as const,
+          wind_regime_zh: "微風",
+        };
+  const windSnippetZh =
+    wind.wind_dir_zh && wind.wind_kph !== null
+      ? ` · ${wind.wind_dir_zh}風 ${wind.wind_kph}km/h ${wind.wind_regime_zh}`
+      : "";
+  const windSnippetEn =
+    wind.wind_dir_zh && wind.wind_kph !== null
+      ? ` · Wind ${wind.wind_kph}km/h (${wind.wind_regime})`
+      : "";
+
+  if (wxRes.status === "fulfilled") {
+    const data = wxRes.value;
+    const placeKey = venue === "ST" ? "沙田" : "京士柏";
+    const temp =
+      data.temperature?.data?.find((x) => (x.place ?? "").includes(placeKey))?.value ??
+      data.temperature?.data?.find((x) => (x.place ?? "").includes("沙田"))?.value ??
+      null;
+    const rain =
+      data.rainfall?.data?.find((x) => (x.place ?? "").includes(placeKey))?.max ??
+      data.rainfall?.data?.find((x) => (x.place ?? "").includes("沙田"))?.max ??
+      0;
     const hum = data.humidity?.data?.[0]?.value ?? null;
     const tStr = temp !== null ? `${temp}°C` : "—";
     const hStr = hum !== null ? `${hum}%` : "—";
+    const venueLabel = venue === "ST" ? "沙田" : "跑馬地";
     return {
       ok: true,
       temperature_c: temp,
       rainfall_mm: rain,
       humidity_pct: hum,
       update_time: data.updateTime ?? null,
-      weather: `${tStr} · Rain ${rain}mm · RH ${hStr}`,
-      weather_zh: `沙田 ${tStr} · 降雨 ${rain}mm · 濕度 ${hStr}`,
-      wind_label: "HKO Live",
-      wind_zh: "天文台實時",
-    };
-  } catch {
-    return {
-      ok: false,
-      temperature_c: null,
-      rainfall_mm: null,
-      humidity_pct: null,
-      update_time: null,
-      weather: "HKO Unavailable",
-      weather_zh: "天文台數據暫停",
-      wind_label: "—",
-      wind_zh: "—",
+      weather: `${tStr} · Rain ${rain}mm · RH ${hStr}${windSnippetEn}`,
+      weather_zh: `${venueLabel} ${tStr} · 降雨 ${rain}mm · 濕度 ${hStr}${windSnippetZh}`,
+      wind_label: wind.wind_kph !== null ? `${wind.wind_kph}km/h ${wind.wind_regime}` : "HKO Live",
+      wind_zh: wind.wind_dir_zh && wind.wind_kph !== null ? `${wind.wind_dir_zh}風 ${wind.wind_kph}km/h` : "天文台實時",
+      ...wind,
     };
   }
+  return {
+    ok: false,
+    temperature_c: null,
+    rainfall_mm: null,
+    humidity_pct: null,
+    update_time: null,
+    weather: `HKO Unavailable${windSnippetEn}`,
+    weather_zh: `天文台數據暫停${windSnippetZh}`,
+    wind_label: wind.wind_kph !== null ? `${wind.wind_kph}km/h ${wind.wind_regime}` : "—",
+    wind_zh: wind.wind_dir_zh && wind.wind_kph !== null ? `${wind.wind_dir_zh}風 ${wind.wind_kph}km/h` : "—",
+    ...wind,
+  };
 }
 
 async function mapWithConcurrency<T, R>(
@@ -790,12 +916,13 @@ export async function fetchLiveHkjcMeeting(betfairConfigured: boolean): Promise<
       }
     }),
     fetchPoolScheduleGql(isoDate, venue, raceNos),
-    fetchHkoWeather(),
+    fetchHkoWeather(venue),
   ]);
 
   const capturedLabel = formatHktTime();
   let oddsOk = 0;
   for (let i = 0; i < races.length; i++) {
+    races[i].wind_kph = weather.wind_kph ?? 8;
     const res = oddsResults[i];
     if (res.status === "fulfilled" && Object.keys(res.value.win).length > 0) {
       const od = res.value;
@@ -843,6 +970,11 @@ export async function fetchLiveHkjcMeeting(betfairConfigured: boolean): Promise<
       weather_zh: weather.weather_zh,
       wind_label: weather.wind_label,
       wind_zh: weather.wind_zh,
+      wind_dir_zh: weather.wind_dir_zh,
+      wind_kph: weather.wind_kph,
+      wind_gust_kph: weather.wind_gust_kph,
+      wind_regime: weather.wind_regime,
+      wind_regime_zh: weather.wind_regime_zh,
       hko_update_time: weather.update_time,
     },
     source_status: {

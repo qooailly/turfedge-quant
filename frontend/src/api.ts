@@ -28,6 +28,7 @@ export async function fetchMeeting(params: MeetingQueryParams): Promise<MeetingF
     turf_pace: String(params.turf_pace),
     awt_rail: String(params.awt_rail),
     awt_pace: String(params.awt_pace),
+    exclude_pc: String(Boolean(params.exclude_pc)),
   });
   const key = qs.toString();
   const headers: Record<string, string> = {};
@@ -85,6 +86,7 @@ export async function fetchRaceLiveOdds(
     turf_pace: String(params.turf_pace),
     awt_rail: String(params.awt_rail),
     awt_pace: String(params.awt_pace),
+    exclude_pc: String(Boolean(params.exclude_pc)),
   });
   const res = await fetch(`/api/race/${raceNo}/odds?${qs.toString()}`);
   if (!res.ok) {
