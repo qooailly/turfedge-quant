@@ -4,6 +4,7 @@ import {
   ArrowUpDown,
   ChevronDown,
   ChevronUp,
+  Copy,
   Lock,
   ShieldCheck,
   TrendingUp,
@@ -19,10 +20,32 @@ import {
   STYLE_LABELS,
   t,
 } from '../i18n';
-import { EmpiricalBiasSummary, IntradayFormSummary, Lang, RaceData, Runner } from '../types';
+import {
+  EmpiricalBiasSummary,
+  IntradayFormSummary,
+  Lang,
+  MeetingResponse,
+  RaceData,
+  Runner,
+} from '../types';
+
+export function isAbnormalPlaceFlow(r: Runner): boolean {
+  return (
+    r.tote_odds >= 6.0 &&
+    r.place_odds !== null &&
+    r.place_odds !== undefined &&
+    r.place_odds > 0 &&
+    r.place_odds <= 2.0
+  );
+}
 
 interface RaceOverviewProps {
   race: RaceData;
+  meetingDate?: string;
+  venue?: string;
+  venueZh?: string;
+  dataMode?: MeetingResponse['data_mode'];
+  telemetry?: MeetingResponse['telemetry'];
   dailyCap: number;
   totalDailyArmed: number;
   empiricalBias?: EmpiricalBiasSummary | null;
@@ -31,6 +54,7 @@ interface RaceOverviewProps {
   onLockT2m: (raceNo: number) => void;
   locking: boolean;
   onOpenBetBuilder?: () => void;
+  onToast?: (msg: string, tone?: 'ok' | 'warn' | 'err') => void;
 }
 
 type SortKey =
@@ -187,6 +211,11 @@ const OddsChart: React.FC<{ runner: Runner; lang: Lang }> = ({ runner, lang }) =
 
 export const RaceOverview: React.FC<RaceOverviewProps> = ({
   race,
+  meetingDate,
+  venue,
+  venueZh,
+  dataMode,
+  telemetry,
   dailyCap,
   totalDailyArmed,
   empiricalBias,
@@ -195,6 +224,7 @@ export const RaceOverview: React.FC<RaceOverviewProps> = ({
   onLockT2m,
   locking,
   onOpenBetBuilder,
+  onToast,
 }) => {
   const [sortKey, setSortKey] = useState<SortKey>('p_final');
   const [sortDir, setSortDir] = useState<'asc' | 'desc'>('desc');
@@ -202,6 +232,102 @@ export const RaceOverview: React.FC<RaceOverviewProps> = ({
   const [picksView, setPicksView] = useState<'blend' | 'sixd' | 'value'>('blend');
   const [showQuantDetails, setShowQuantDetails] = useState<boolean>(false);
   const [showFinishersTable, setShowFinishersTable] = useState<boolean>(false);
+
+  const abnormalPlaceNos = useMemo(
+    () => race.runners.filter(isAbnormalPlaceFlow).map((r) => r.horse_no),
+    [race.runners],
+  );
+
+  const getRunnerSignals = (r: Runner): string[] => {
+    const sigs: string[] = [];
+    if (isAbnormalPlaceFlow(r)) sigs.push('ABNORMAL_PLACE_FLOW');
+    if (r.six_d?.dual_resonance) sigs.push('DUAL_RESONANCE');
+    if (r.steam_tag === 'STEAM') sigs.push('STEAM');
+    if (r.late_drifter_haircut || r.six_d?.late_drift_5pct) sigs.push('DRIFT');
+    if (
+      r.advanced_profile?.avg_final_400m_vs_field !== null &&
+      r.advanced_profile?.avg_final_400m_vs_field !== undefined &&
+      r.advanced_profile.avg_final_400m_vs_field >= 0.15
+    ) {
+      sigs.push('FAST_FINISH_SECTIONAL');
+    }
+    if (r.rating_delta !== undefined && r.rating_delta <= -2) {
+      sigs.push(`RATING_DROP_${Math.abs(r.rating_delta)}`);
+    }
+    if (r.role === 'FADED_FAV') sigs.push('FADED_FAV');
+    return sigs;
+  };
+
+  const handleCopyRaceJson = async () => {
+    const payload = {
+      meeting_date: meetingDate ?? '',
+      venue: venue ?? race.venue,
+      venue_zh: venueZh ?? (race.venue === 'HV' ? '跑馬地' : '沙田'),
+      data_mode: dataMode ?? 'HKJC_LIVE',
+      race_no: race.race_no,
+      race_name: race.race_name,
+      race_name_zh: race.race_name_zh,
+      post_time_hkt: race.post_time_hkt,
+      class_zh: race.class_zh,
+      rating_band: race.rating_band,
+      distance: race.distance,
+      surface: race.surface,
+      rail_config: race.rail_config,
+      going_zh: race.going_zh,
+      pace_regime_zh: race.pace_regime_zh,
+      race_status: race.race_status,
+      weights: race.weights,
+      telemetry: telemetry ?? null,
+      official_result: race.official_result ?? null,
+      runners: race.runners.map((r) => ({
+        horse_no: r.horse_no,
+        horse_name_zh: r.horse_name_zh,
+        horse_name: r.horse_name,
+        brand_code: r.brand_code,
+        draw: r.draw,
+        jockey_zh: r.jockey_zh,
+        trainer_zh: r.trainer_zh,
+        wt: r.wt,
+        official_rating: r.official_rating,
+        running_style: r.running_style,
+        ih_index_v1: r.ih_index_v1,
+        p_model: r.p_model,
+        p_public: r.p_public,
+        p_final: r.p_final,
+        p_place: r.p_place,
+        tote_odds: r.tote_odds,
+        place_odds: r.place_odds ?? null,
+        expected_value: r.expected_value,
+        place_ev: r.place_ev ?? null,
+        abnormal_place_flow: isAbnormalPlaceFlow(r),
+        signals: getRunnerSignals(r),
+        six_d_total_12: r.six_d?.total_12 ?? null,
+        six_d_role: r.six_d?.six_d_role ?? null,
+        last_6_runs: r.last_6_runs,
+      })),
+    };
+    const text = JSON.stringify(payload, null, 2);
+    try {
+      await navigator.clipboard.writeText(text);
+      onToast?.(
+        t(lang, `已複製 R${race.race_no} 完整 JSON（${race.runners.length} 匹馬）`, `Copied R${race.race_no} full JSON (${race.runners.length} runners)`),
+        'ok',
+      );
+    } catch {
+      const ta = document.createElement('textarea');
+      ta.value = text;
+      ta.style.position = 'fixed';
+      ta.style.opacity = '0';
+      document.body.appendChild(ta);
+      ta.select();
+      document.execCommand('copy');
+      document.body.removeChild(ta);
+      onToast?.(
+        t(lang, `已複製 R${race.race_no} 完整 JSON（${race.runners.length} 匹馬）`, `Copied R${race.race_no} full JSON (${race.runners.length} runners)`),
+        'ok',
+      );
+    }
+  };
 
   const lock = race.pre_race_lock;
   const offRes = race.official_result;
@@ -806,6 +932,9 @@ export const RaceOverview: React.FC<RaceOverviewProps> = ({
                       {isSixDMode && sd?.dual_resonance && (
                         <span className="tag tag-emerald">{t(lang, '★ 共振', '★ SYNC')}</span>
                       )}
+                      {isAbnormalPlaceFlow(r) && (
+                        <span className="tag tag-smart-place">{t(lang, '⚠️ 異常位飛', '⚠️ SmartP')}</span>
+                      )}
                       {finLabel && (
                         <span className={`tag ${finPos === 1 ? 'tag-amber' : 'tag-emerald'}`}>{finLabel}</span>
                       )}
@@ -931,12 +1060,12 @@ export const RaceOverview: React.FC<RaceOverviewProps> = ({
           {race.six_d_summary?.drift_warning_zh && (
             <span className="tag tag-coral">{race.six_d_summary.drift_warning_zh}</span>
           )}
-          {race.six_d_summary && race.six_d_summary.smart_place_nos.length > 0 && (
-            <span className="tag tag-sky">
+          {abnormalPlaceNos.length > 0 && (
+            <span className="tag tag-smart-place">
               {t(
                 lang,
-                `聰明位置飛 ${race.six_d_summary.smart_place_nos.map((n) => `#${n}`).join('/')}`,
-                `Smart Place ${race.six_d_summary.smart_place_nos.map((n) => `#${n}`).join('/')}`,
+                `⚠️ 異常位飛 ${abnormalPlaceNos.map((n) => `#${n}`).join('/')}`,
+                `⚠️ Smart Place ${abnormalPlaceNos.map((n) => `#${n}`).join('/')}`,
               )}
             </span>
           )}
@@ -951,6 +1080,16 @@ export const RaceOverview: React.FC<RaceOverviewProps> = ({
         </div>
 
         <div className="action-call-right">
+          <button
+            id="copy-race-json-btn"
+            type="button"
+            className="btn no-print"
+            onClick={handleCopyRaceJson}
+            title={t(lang, '複製此場全部馬匹量化 JSON 數據', 'Copy full race quantitative JSON')}
+          >
+            <Copy size={12} />
+            <span>{t(lang, '複製完整 JSON', 'Copy Race JSON')}</span>
+          </button>
           <button
             type="button"
             className="btn"
@@ -1243,16 +1382,31 @@ export const RaceOverview: React.FC<RaceOverviewProps> = ({
                     roleBadge = <span className="tag tag-coral">{t(lang, '飛大熱', 'FADED')}</span>;
                   }
 
-                  // At most 2 concise signal pills (prioritize ★ 共振 and 聰明位 across all views)
+                  // Prioritize ⚠️ 異常位飛 first across all views (live win >= 6.0 && place <= 2.0)
                   const signalPills: React.ReactNode[] = [];
-                  if (r.six_d?.dual_resonance) {
+                  if (isAbnormalPlaceFlow(r)) {
+                    signalPills.push(
+                      <span
+                        key="sp-alert"
+                        className="tag tag-smart-place"
+                        title={t(
+                          lang,
+                          `異常位置飛：獨贏 ${fmtOdds(r.tote_odds)}x · 位置壓至 ${fmtOdds(r.place_odds)}x`,
+                          `Abnormal place flow: WIN ${fmtOdds(r.tote_odds)}x · PLA ${fmtOdds(r.place_odds)}x`,
+                        )}
+                      >
+                        {t(lang, '⚠️ 異常位飛', '⚠️ Smart Place')}
+                      </span>,
+                    );
+                  }
+                  if (signalPills.length < 2 && r.six_d?.dual_resonance) {
                     signalPills.push(
                       <span key="res" className="tag tag-emerald">
                         {t(lang, '★ 共振', '★ SYNC')}
                       </span>,
                     );
                   }
-                  if (signalPills.length < 2 && r.six_d?.smart_place_flag) {
+                  if (signalPills.length < 2 && r.six_d?.smart_place_flag && !isAbnormalPlaceFlow(r)) {
                     signalPills.push(
                       <span key="sp" className="tag tag-sky">
                         {t(lang, '聰明位', 'SmartP')}

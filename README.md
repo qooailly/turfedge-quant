@@ -7,7 +7,7 @@
 
 **線上實盤網址**：[https://turfedge-quant.hz7dgnyj6w.workers.dev](https://turfedge-quant.hz7dgnyj6w.workers.dev)（部署於 Cloudflare Workers + Static Assets + Cloudflare D1 HKG 節點）
 
-針對香港賽馬會（HKJC）賽制設計嘅**全棧量化分析、全卡投注部署與正 EV 組合終端**（現為 **v5.0 雙引擎版：六維量化盲評 12 分 ＋ 值博黑馬 ＋ Benter 融合**）。採用 3 套低飽和無陰影主題（`午夜 Midnight` / `炭灰 Carbon` / `象牙 Ivory`）、3 層精簡頂欄（`108px`）、精簡當日形勢與騎練手風條、預設 **`融合版`** 的三視圖 5 卡切換（`融合版` / `六維盲評 12分` / `值博黑馬`）、單行策略摘要、`簡潔 / 完整` 馬表密度切換及單排 9 彩池派彩表。已直接接通 **HKJC 官方中文/英文排位表**、**HKJC GraphQL 即時彩池賠率（WIN / PLA / QIN / QPL / FCT ＋ 官方 TT / DT / TBL 賽程，開頁時當前場次每 10 秒自動刷新）**、**實測歷史沿途走位、400m/200m 分段時間與試閘評述**、**臨開跑前 3–5 分鐘自動鎖膽腳（T-5m～T-3m）**、**完場官方賽果與全部 9 個彩池派彩自動回寫**，以及 **香港天文台實時沙田／京士柏天氣與 10 分鐘風向風速 CSV**（Cloudflare D1 持久化 ＋ 60 秒邊緣快取抗免費額度超限 ＋ 每 1 分鐘 Cron 自動巡檢）；如 D1 達每日讀取／寫入上限會自動切換 **Edge Fallback 邊緣容錯模式**，保持即時賠率、T-3m 鎖膽與生命週期同步端點零 500 不中斷。
+針對香港賽馬會（HKJC）賽制設計嘅**全棧量化分析、全卡投注部署與正 EV 組合終端**（現為 **v5.1.1 雙引擎版：六維量化盲評 12 分 ＋ 值博黑馬 ＋ Benter 融合**）。採用 3 套低飽和無陰影主題（`午夜 Midnight` / `炭灰 Carbon` / `象牙 Ivory`）、3 層精簡頂欄（`108px`）、歷史賽日下拉切換器、精簡當日形勢與騎練手風條、預設 **`融合版`** 的三視圖 5 卡切換（`融合版` / `六維盲評 12分` / `值博黑馬`）、單行策略摘要、`簡潔 / 完整` 馬表密度切換及單排 9 彩池派彩表。已直接接通 **HKJC 官方中文/英文排位表**、**HKJC GraphQL 即時彩池賠率（WIN / PLA / QIN / QPL / FCT ＋ 官方 TT / DT / TBL 賽程，開頁時當前場次每 10 秒自動刷新）**、**實測歷史沿途走位、400m/200m 分段時間與試閘評述**、**臨開跑前 3–5 分鐘自動鎖膽腳（T-5m～T-3m）**、**完場官方賽果與全部 9 個彩池派彩自動回寫**，以及 **按場地自動對應嘅香港天文台實時天氣與 10 分鐘風向風速（`ST` 沙田站 / `HV` 跑馬地・天文台總部・灣仔・京士柏/北角/中環碼頭）**；配合 Cloudflare D1 持久化、寫入節流與邊緣快取抗免費額度超限。
 
 ---
 
@@ -49,14 +49,22 @@
 8. **工程架構與安全隔離**
    - 全賽日 `GET /api/meeting` 支援 **GZip 壓縮 ＋ 強 `ETag` / HTTP `304`** 條件快取，前端於賽日自動進行智慧輪詢（開跑窗口 30 秒／平日 90 秒）。
    - **單例 SSE（`GET /api/stream/odds`）** 主動推送最新賠率與心跳，避免多用戶重複打爆 HKJC。
-   - **讀寫分離**：讀取公開，寫入／同步／鎖定／結算／`POST /api/admin/sync/lifecycle`／CSV 覆蓋上傳受 `X-Admin-Token` 與限流保護（預設本地 Token：`turfedge-local-admin`）。
+   - **讀寫分離**：讀取公開，寫入／同步／鎖定／結算／`POST /api/admin/sync/lifecycle`／CSV 覆蓋上傳受 `X-Admin-Token` 與限流保護，**只讀取 Secret `ADMIN_TOKEN`（無預設密碼；未設定時 fail-closed 回傳 HTTP `500`，錯誤權杖回傳 `401`）**。
    - **前端 Code Splitting**：次要分頁採 `React.lazy` 動態拆包，純 Vanilla CSS 支援**繁體中文 / EN** 及**深色 / 淺色主題**。
 
 ---
 
-## Cloudflare Workers + D1 + Cron 雲端架構（線上版 v5.0）
+## Cloudflare Workers + D1 + Cron 雲端架構（線上版 v5.1.1）
 
 線上版 [https://turfedge-quant.hz7dgnyj6w.workers.dev](https://turfedge-quant.hz7dgnyj6w.workers.dev) 直接運行於 Cloudflare 邊緣節點（免開機、零冷啟、HKG D1 資料庫）：
+
+- **v5.1 / v5.1.1 五項關鍵修復與實戰升級**：
+  - **【P0 安全】移除明文預設管理權杖**：前端已完全移除 `turfedge-local-admin` 提示及「填入預設」按鈕；後端（Worker 與 FastAPI）均只讀環境變數 / Secret `ADMIN_TOKEN`（無 hardcoded fallback，亦唔再接受舊 `TURFEDGE_ADMIN_TOKEN`）。未設定 Secret 時，所有寫入端點一律回傳 HTTP `500`。
+  - **【P0 數據同步與歸檔】統一「回測校準」與「帳本」＋ 歷史賽日切換器**：兩頁統一讀取同一份真實賽果歸檔（`/api/results-archive` 與 `/api/audit-ledger`），並清楚區分「真實實戰紀錄」同「模擬歷史示範集（240 場）」。新增頂欄 **歷史賽日下拉選單**（`GET /api/meetings/history`）可隨時切換 `2026-12-23 HV (9/9)` 與 `2026-12-20 ST (11/11)`（共 **20 場** 真實賽果）。同時修復 D1 免費層寫入節流（避免 `odds_snapshots` 無上限寫入耗盡額度）並加入 Edge-cached hydration 即時補齊漏場；當 D1 寫入額度於每日 00:00 UTC（香港 08:00）重設後，會自動持久化並清理舊 `2026-12-16` 示範帳本記錄。
+  - **【P1 策略過濾】投注部署配對矩陣最低命中率過濾（預設開啟）**：預設開啟 **`QIN ≥ 2.0%`**、`QPL ≥ 5.0%`、`FCT ≥ 1.0%` 過濾開關，自動壓暗低於門檻嘅長尾冷配噪音（例如 `<1%` / 300x+），並保留手動關閉檢視全部組合嘅選項。
+  - **【P1 天氣站點修正】按場地自動對應 HKO 站點**：`沙田 (ST)` 使用沙田站天氣與風速；`跑馬地 (HV)` 使用跑馬地／香港天文台總部氣溫濕度、灣仔雨量及京士柏／北角／中環碼頭風速，杜絕地名錯配。
+  - **【P2 實戰加分功能】`⚠️ 異常位飛` 高亮 ＋ 單場 JSON 匯出**：即時獨贏 `>= 6.0` 且位置 `<= 2.0` 自動於「賽事總覽」訊號欄與標題列加上 `⚠️ 異常位飛` 標籤；新增 **`複製完整 JSON`** 按鈕及唯讀端點 `GET /api/race/:raceNo/export`，匯出該場所有馬匹檔位、跑法、純模型評分（100 基準）、模型%、彩池%、賠率、EV 及訊號。
+  - **【v5.1.1 派彩解析修正】**：修正 HKJC `localresults` 表格匹配邏輯（排除已解析之名次表 `resultTable`，優先匹配含「勝出組合／彩池」之派彩表），避免馬名含「派彩」（如 `2026-12-23 HV R9` 頭馬 `#5 幸運派彩`）導致漏抓官方派彩。
 
 - **v5.0 雙引擎升級（嚴格「先六維盲評 12 分・後揭賠率」＋ 值博黑馬 ＋ Benter 融合）**：
   - **六維量化盲評（滿分 12 分）**：評分階段（`D1 近績級數/3`、`D2 步速＋跑道＋天氣/3`、`D3 試閘＋配備＋狀態/2`、`D4 騎練＋當日 O/E 手風/2`、`D5 地況＋途程血統/1`、`D6 負磅＋檔位/1`）嚴格零讀取任何賠率欄位（`tote_odds`/`place_odds`/`p_public`/`aus_odds`/`p_final`），先排出 `blind_rank` 與 `total_12`；後揭賠率僅用於 Overlay 分級調注、異常聰明位置飛偵測及結構審計，絕不改寫盲評分數。
@@ -82,8 +90,12 @@
   - `hkjcAdvanced.ts`：三階段分批抓取（`horses` → `sectionals` → `barrier_trials`，每批最多 16 頁、併發 4），由 Cron 自動排隊補齊
   - `quantEngine.ts`：完整移植兩階段 Benter 融合引擎 v4.2（含因果當日騎練手風、直路 vs 轉彎跑道偏差、實測分段加成與 Stage-2 `p_final` 計算）、精確遞減 Stern 七彩池數學、全卡 `meeting_deployment` 及 240 場示範回測
   - `d1Storage.ts`：使用 **Cloudflare D1**（`turfedge-quant-db`）持久化 `meeting_card_archive`、`race_pre_race_locks`、`race_official_results`、`historical_race_performance`、`t2m_audit_ledger`、`custom_overlays`、`odds_snapshots`、`horse_advanced_profiles`、`race_sectional_cache` 與 `advanced_sync_meta`（附 `try/catch` 防護與有界快照查詢）
-  - `index.ts`：提供 `GET /api/meeting`、`GET /api/race/:no/odds`（10s 即時賠率輕量端點）、`GET /api/results-archive`、`POST /api/admin/sync/lifecycle`、60 秒 DB 狀態邊緣快取＋Edge Fallback、timing-safe `X-Admin-Token` 驗證、`scheduled()` 每 1 分鐘生命週期排程及 `env.ASSETS` SPA 回退
-- **管理密鑰輪換**：預設 `TURFEDGE_ADMIN_TOKEN` 為 `turfedge-local-admin`，可隨時喺 Cloudflare Dashboard 嘅 Worker Secrets 更改。
+  - `index.ts`：提供 `GET /api/meeting`、`GET /api/meetings/history`、`GET /api/race/:no/odds`（10s 即時賠率輕量端點）、`GET /api/race/:no/export`（單場 JSON 匯出）、`GET /api/results-archive`、`GET /api/audit-ledger`、`POST /api/admin/sync/lifecycle`、60 秒 DB 狀態邊緣快取＋Edge Fallback、timing-safe `ADMIN_TOKEN` 驗證、`scheduled()` 每 1 分鐘生命週期排程及 `env.ASSETS` SPA 回退
+- **管理密鑰設定（必填）**：本系統**不設預設管理密碼**。請透過 Cloudflare Dashboard（`Workers & Pages → turfedge-quant → Settings → Variables and Secrets → Add Secret`）新增名稱為 **`ADMIN_TOKEN`** 嘅加密隨機長密碼，或於本機執行：
+  ```bash
+  npx wrangler secret put ADMIN_TOKEN
+  ```
+  未設定 `ADMIN_TOKEN` 時，所有管理員寫入端點會安全地回傳 HTTP `500`。
 
 ---
 
@@ -109,7 +121,7 @@ cd frontend && npm install && npm run dev
 ### 環境變數（選填）
 | 變數名稱 | 預設值 | 說明 |
 | :--- | :--- | :--- |
-| `TURFEDGE_ADMIN_TOKEN` | `turfedge-local-admin` | 寫入／同步／生命週期鎖定端點嘅 `X-Admin-Token` |
+| `ADMIN_TOKEN` | *(無預設，必填)* | 寫入／同步／生命週期鎖定端點嘅 `X-Admin-Token` Secret；未設定回傳 `500` |
 | `TURFEDGE_LIVE_POLL_SECONDS` | `30` | SSE 自動向 HKJC 輪詢即時賠率嘅最小間隔（秒） |
 | `TURFEDGE_FORCE_SEED` | `0` | 設為 `1` 可強制使用離線模擬賽日數據測試 |
 | `BETFAIR_APP_KEY` | *(未設定)* | 選填；預設誠實留空海外賠率，僅使用 HKJC 本地彩池 |

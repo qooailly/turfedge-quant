@@ -17,7 +17,7 @@ except Exception:
     TestClient = None  # type: ignore
     HAS_HTTPX = False
 
-from backend.api import ADMIN_TOKEN, app, state
+from backend.api import _build_race_export_payload, app, require_admin, state
 from backend.quant_engine import compute_decaying_stern, evaluate_meeting
 from backend.seed_data import build_seed_meeting
 from backend.storage import Storage
@@ -373,6 +373,29 @@ class TestQuantEngineAndAPI(unittest.TestCase):
         self.assertEqual(parsed["dividends"]["QTT"], [{"comb": "14,4,8,5", "nums": [14, 4, 8, 5], "dividend": 64000.0}])
         self.assertNotIn("DBL", parsed["dividends"])
 
+    def test_dividend_parser_ignores_horse_name_containing_payout(self) -> None:
+        from backend.hkjc_results import parse_local_results_html
+
+        html = """
+        <table>
+          <tr><td>名次</td><td>馬號</td><td>馬名</td><td>騎師</td><td>練馬師</td><td>實際負磅</td><td>排位體重</td><td>檔位</td><td>頭馬距離</td><td>沿途走位</td><td>完成時間</td><td>獨贏賠率</td></tr>
+          <tr><td>1</td><td>5</td><td>幸運派彩 &nbsp;(K313)</td><td>巴度</td><td>徐雨石</td><td>125</td><td>1178</td><td>1</td><td>---</td><td>5 5 5 1</td><td>1:39.38</td><td>2.8</td></tr>
+          <tr><td>2</td><td>8</td><td>一起美麗 &nbsp;(J260)</td><td>蔡明紹</td><td>蔡約翰</td><td>120</td><td>1229</td><td>8</td><td>1-1/4</td><td>2 3 2 2</td><td>1:39.57</td><td>28</td></tr>
+          <tr><td>3</td><td>9</td><td>觀眾之力 &nbsp;(K107)</td><td>奧璇璧</td><td>方嘉柏</td><td>120</td><td>1108</td><td>7</td><td>1-1/2</td><td>7 7 8 3</td><td>1:39.62</td><td>11</td></tr>
+          <tr><td>4</td><td>12</td><td>盈好威楓 &nbsp;(K131)</td><td>紀仁安</td><td>姚本輝</td><td>118</td><td>1122</td><td>3</td><td>1-1/2</td><td>4 4 4 4</td><td>1:39.63</td><td>3.3</td></tr>
+        </table>
+        <table>
+          <tr><th>派彩</th><th>彩池</th><th>勝出組合</th><th>派彩 (HK$)</th></tr>
+          <tr><td>獨贏</td><td>5</td><td>28.00</td></tr>
+          <tr><td>位置</td><td>5</td><td>13.50</td></tr>
+          <tr><td>連贏</td><td>5,8</td><td>326.50</td></tr>
+        </table>
+        """
+        parsed = parse_local_results_html(html)
+        self.assertTrue(parsed["isOfficial"])
+        self.assertEqual(parsed["top4"], [5, 8, 9, 12])
+        self.assertEqual(parsed["dividends"]["WIN"], [{"comb": "5", "nums": [5], "dividend": 28.0}])
+
     def test_intraday_jockey_trainer_oe_causality_and_straight_vs_bend_bias(self) -> None:
         from backend.quant_engine import compute_intraday_form_summary
 
@@ -600,7 +623,128 @@ class TestQuantEngineAndAPI(unittest.TestCase):
             top2_draws = [as_leg["banker"]["draw"], as_leg["legs"][0]["draw"]]
             self.assertFalse(all(d <= 2 for d in top2_draws))
 
+    def test_v51_security_weather_unified_ledger_and_export(self) -> None:
+        import copy
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        from fastapi import HTTPException
+        from backend.hkjc_live import fetch_hko_weather
 
+        # 1. Fail-closed ADMIN_TOKEN verification (unset -> 500, wrong/old default -> 401, match -> ok)
+        fake_req = SimpleNamespace(client=SimpleNamespace(host="127.0.0.1"))
+        with patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("ADMIN_TOKEN", None)
+            with self.assertRaises(HTTPException) as ctx500:
+                require_admin(fake_req, x_admin_token="turfedge-local-admin")  # type: ignore[arg-type]
+            self.assertEqual(ctx500.exception.status_code, 500)
+
+        with patch.dict(os.environ, {"ADMIN_TOKEN": "s3cr3t-random-long-token"}, clear=False):
+            with self.assertRaises(HTTPException) as ctx401:
+                require_admin(fake_req, x_admin_token="turfedge-local-admin")  # type: ignore[arg-type]
+            self.assertEqual(ctx401.exception.status_code, 401)
+            self.assertEqual(
+                require_admin(fake_req, x_admin_token="s3cr3t-random-long-token"),  # type: ignore[arg-type]
+                "s3cr3t-random-long-token",
+            )
+
+        # 2. HKO weather mapping: HV must NEVER return 沙田
+        sample_rhr = json.dumps({
+            "updateTime": "2026-12-25T10:00:00+08:00",
+            "temperature": {"data": [{"place": "沙田", "value": 18}, {"place": "跑馬地", "value": 21}]},
+            "rainfall": {"data": [{"place": "沙田", "max": 3}, {"place": "灣仔", "max": 0}]},
+            "humidity": {"data": [{"value": 72}]},
+        })
+        sample_wind = "日期時間,自動氣象站,10分鐘平均風向,10分鐘平均風速(公里/小時),10分鐘最高陣風風速(公里/小時)\n202612251000,沙田,北,12,18\n202612251000,京士柏,東北,10,15\n"
+
+        def _fake_get(url: str, timeout: int = 6) -> str:
+            return sample_wind if "wind" in url else sample_rhr
+
+        with patch("backend.hkjc_live._http_get_text", side_effect=_fake_get):
+            hv = fetch_hko_weather("HV")
+            self.assertTrue(hv["ok"])
+            self.assertNotIn("沙田", hv["weather_zh"])
+            self.assertIn("跑馬地", hv["weather_zh"])
+            self.assertIn("灣仔", hv["weather_zh"])
+            self.assertIn("京士柏", hv["weather_zh"])
+            st = fetch_hko_weather("ST")
+            self.assertTrue(st["ok"])
+            self.assertIn("沙田", st["weather_zh"])
+
+        # 3. Unified ledger & no fake 2026-12-16 seed + archived meeting listing
+        with tempfile.TemporaryDirectory() as td:
+            db = Storage(db_path=Path(td) / "unified.db")
+            led0 = db.list_ledger()
+            self.assertEqual(len(led0["entries"]), 0)
+            self.assertFalse(any(e["meeting_date"] == "2026-12-16" for e in led0["entries"]))
+
+            db.upsert_official_result({
+                "meeting_date": "2026-12-23",
+                "venue": "HV",
+                "race_no": 1,
+                "race_name_zh": "快活谷測試場",
+                "surface": "Turf",
+                "rail_config": "B",
+                "distance": 1200,
+                "going_zh": "好地",
+                "race_class_zh": "第四班",
+                "field_size": 12,
+                "top4": [2, 5, 1, 9],
+                "finishers": [],
+                "dividends": {"WIN": [{"comb": "2", "nums": [2], "dividend": 55.0}], "QIN": [{"comb": "2,5", "nums": [2, 5], "dividend": 180.0}]},
+                "winner_draw": 4,
+                "winner_early_pos": 2,
+                "top3_avg_draw_pct": 0.35,
+                "top3_avg_early_pct": 0.30,
+                "sectional_synced": False,
+                "fetched_at": "2026-12-23T12:00:00Z",
+            })
+            db.upsert_historical_performance(
+                {"meeting_date": "2026-12-23", "venue": "HV", "race_no": 1, "surface": "Turf", "rail_config": "B", "distance": 1200},
+                {
+                    "has_pre_race_lock": False,
+                    "banker_no": 2,
+                    "legs": [5, 1, 7, 8],
+                    "top4": [2, 5, 1, 9],
+                    "winner_no": 2,
+                    "winner_win_div": 55.0,
+                    "banker_won": True,
+                    "banker_placed": True,
+                    "qin_1b4l_hit": True,
+                    "qin_1b4l_return": 180.0,
+                    "qpl_1b4l_hits": 2,
+                    "qpl_1b4l_return": 140.0,
+                    "tri_1b4l_hit": True,
+                    "tri_1b4l_return": 420.0,
+                    "model_logloss": 1.4,
+                    "pub_logloss": 1.5,
+                    "final_logloss": 1.38,
+                    "final_brier": 0.72,
+                    "pub_brier": 0.75,
+                },
+            )
+            led1 = db.list_ledger()
+            self.assertEqual(led1["summary"]["live_archive_count"], 1)
+            self.assertEqual(led1["summary"]["settled_pnl_hkd"], 140)
+            self.assertEqual(led1["entries"][0]["meeting_date"], "2026-12-23")
+            self.assertEqual(led1["entries"][0]["venue"], "HV")
+            self.assertFalse(led1["entries"][0]["can_manual_settle"])
+            hist_list = db.list_archived_meetings()
+            self.assertEqual(len(hist_list), 1)
+            self.assertEqual(hist_list[0]["venue"], "HV")
+            self.assertEqual(hist_list[0]["finished_races"], 1)
+
+        # 4. Single-race JSON export schema + ABNORMAL_PLACE_FLOW signal
+        exp_raw = copy.deepcopy(self.raw)
+        exp_raw["races"][0]["runners"][0]["tote_odds"] = 8.0
+        exp_raw["races"][0]["runners"][0]["place_odds"] = 1.9
+        exp_eval = evaluate_meeting(exp_raw, self.cfg)
+        exp_out = _build_race_export_payload(exp_eval, exp_eval["races"][0])
+        self.assertEqual(len(exp_out["runners"]), len(exp_eval["races"][0]["runners"]))
+        first_u = exp_out["runners"][0]
+        self.assertTrue(first_u["abnormal_place_flow"])
+        self.assertIn("ABNORMAL_PLACE_FLOW", first_u["signals"])
+        for req_key in ("draw", "running_style", "ih_index_v1", "p_model", "p_public", "tote_odds", "place_odds", "expected_value", "signals"):
+            self.assertIn(req_key, first_u)
 
 
 @unittest.skipUnless(HAS_HTTPX, "httpx not installed; HTTP API tests run via live server verification")
@@ -630,26 +774,41 @@ class TestFastApiEndpoints(unittest.TestCase):
         self.assertEqual(r2.status_code, 304)
 
     def test_admin_auth_isolation_and_lock_settle_flow(self) -> None:
-        unauth = self.client.post("/api/admin/sync/live")
-        self.assertEqual(unauth.status_code, 401)
+        from unittest.mock import patch
 
-        auth_hdr = {"X-Admin-Token": ADMIN_TOKEN}
-        sync_res = self.client.post("/api/admin/sync/live", headers=auth_hdr)
-        self.assertEqual(sync_res.status_code, 200)
-        self.assertTrue(sync_res.json()["ok"])
+        test_secret = "unit-test-ephemeral-secret-999"
+        with patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("ADMIN_TOKEN", None)
+            unconf = self.client.post("/api/admin/sync/live")
+            self.assertEqual(unconf.status_code, 500)
 
-        lock_res = self.client.post("/api/admin/lock-t2m/5", json={"mode": "T-2m Lock"}, headers=auth_hdr)
-        self.assertEqual(lock_res.status_code, 200)
-        lock_id = lock_res.json()["lock"]["id"]
+        with patch.dict(os.environ, {"ADMIN_TOKEN": test_secret}, clear=False):
+            unauth = self.client.post("/api/admin/sync/live", headers={"X-Admin-Token": "turfedge-local-admin"})
+            self.assertEqual(unauth.status_code, 401)
 
-        settle_res = self.client.post(f"/api/admin/settle/{lock_id}", json={"top4": [1, 2, 3, 4]}, headers=auth_hdr)
-        self.assertEqual(settle_res.status_code, 200)
-        self.assertEqual(settle_res.json()["settlement"]["status"], "SETTLED")
+            auth_hdr = {"X-Admin-Token": test_secret}
+            sync_res = self.client.post("/api/admin/sync/live", headers=auth_hdr)
+            self.assertEqual(sync_res.status_code, 200)
+            self.assertTrue(sync_res.json()["ok"])
 
-        ledger_res = self.client.get("/api/audit-ledger")
-        self.assertEqual(ledger_res.status_code, 200)
-        ids = [e["id"] for e in ledger_res.json()["entries"]]
-        self.assertIn(lock_id, ids)
+            lock_res = self.client.post("/api/admin/lock-t2m/5", json={"mode": "T-2m Lock"}, headers=auth_hdr)
+            self.assertEqual(lock_res.status_code, 200)
+            lock_id = lock_res.json()["lock"]["id"]
+
+            settle_res = self.client.post(f"/api/admin/settle/{lock_id}", json={"top4": [1, 2, 3, 4]}, headers=auth_hdr)
+            self.assertEqual(settle_res.status_code, 200)
+            self.assertEqual(settle_res.json()["settlement"]["status"], "SETTLED")
+
+            ledger_res = self.client.get("/api/audit-ledger")
+            self.assertEqual(ledger_res.status_code, 200)
+            ids = [e["id"] for e in ledger_res.json()["entries"]]
+            self.assertIn(lock_id, ids)
+
+            hist_res = self.client.get("/api/meetings/history")
+            self.assertEqual(hist_res.status_code, 200)
+            exp_res = self.client.get("/api/race/1/export")
+            self.assertEqual(exp_res.status_code, 200)
+            self.assertIn("runners", exp_res.json())
 
 
 if __name__ == "__main__":

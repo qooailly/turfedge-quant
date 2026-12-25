@@ -3,6 +3,7 @@ import { Loader2 } from 'lucide-react';
 import {
   fetchLedger,
   fetchMeeting,
+  fetchMeetingsHistory,
   fetchRaceLiveOdds,
   postAdminSyncAdvanced,
   postAdminSyncFull,
@@ -18,6 +19,7 @@ import { RaceOverview } from './components/RaceOverview';
 import { RaceTabs } from './components/RaceTabs';
 import { t } from './i18n';
 import {
+  HistoricalMeetingItem,
   Lang,
   LedgerResponse,
   MeetingQueryParams,
@@ -63,6 +65,8 @@ export const App: React.FC = () => {
     return 'midnight';
   });
   const [params, setParams] = useState<MeetingQueryParams>(DEFAULT_PARAMS);
+  const [historyMeetings, setHistoryMeetings] = useState<HistoricalMeetingItem[]>([]);
+  const [selectedMeeting, setSelectedMeeting] = useState<{ meeting_date: string; venue: string } | null>(null);
   const [meeting, setMeeting] = useState<MeetingResponse | null>(null);
   const [ledger, setLedger] = useState<LedgerResponse | null>(null);
   const [lastEtag, setLastEtag] = useState<string | null>(null);
@@ -75,7 +79,15 @@ export const App: React.FC = () => {
 
   const [sseConnected, setSseConnected] = useState(false);
   const [liveOddsTime, setLiveOddsTime] = useState<string | null>(null);
-  const [adminToken, setAdminToken] = useState<string>(() => localStorage.getItem('turfedge_admin_token') || '');
+  const [adminToken, setAdminToken] = useState<string>(() => {
+    const saved = localStorage.getItem('turfedge_admin_token') || '';
+    // Discard deprecated hardcoded local default if still cached in browser storage
+    if (saved === 'turfedge-local-admin') {
+      localStorage.removeItem('turfedge_admin_token');
+      return '';
+    }
+    return saved;
+  });
   const [adminOpen, setAdminOpen] = useState(false);
   const [syncing, setSyncing] = useState(false);
   const [locking, setLocking] = useState(false);
@@ -83,14 +95,43 @@ export const App: React.FC = () => {
 
   const toastTimerRef = useRef<number | null>(null);
   const hasAutoSelectedRaceRef = useRef(false);
+  const pendingJumpRaceRef = useRef<number | null>(null);
   const paramsRef = useRef<MeetingQueryParams>(params);
   paramsRef.current = params;
+  const selectedMeetingRef = useRef(selectedMeeting);
+  selectedMeetingRef.current = selectedMeeting;
 
   const showToast = useCallback((msg: string, tone: 'ok' | 'warn' | 'err' = 'ok') => {
     setToast({ msg, tone });
     if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
-    toastTimerRef.current = window.setTimeout(() => setToast(null), 3600);
+    toastTimerRef.current = window.setTimeout(() => setToast(null), 3800);
   }, []);
+
+  const showAdminError = useCallback(
+    (status: number, detail?: string) => {
+      if (status === 500) {
+        showToast(
+          t(
+            lang,
+            '伺服器未設定 ADMIN_TOKEN Secret（HTTP 500），寫入端點已鎖定。',
+            'ADMIN_TOKEN secret is not configured (HTTP 500); write routes are locked.',
+          ),
+          'err',
+        );
+        return;
+      }
+      if (status === 401) {
+        showToast(
+          t(lang, 'Admin Token 無效或未填寫 (HTTP 401)', 'Invalid or missing Admin Token (HTTP 401)'),
+          'warn',
+        );
+        setAdminOpen(true);
+        return;
+      }
+      showToast(detail || `HTTP ${status}`, 'warn');
+    },
+    [lang, showToast],
+  );
 
   useEffect(() => {
     document.documentElement.setAttribute('data-theme', theme);
@@ -103,25 +144,50 @@ export const App: React.FC = () => {
   }, [lang]);
 
   useEffect(() => {
-    localStorage.setItem('turfedge_admin_token', adminToken);
+    if (adminToken) {
+      localStorage.setItem('turfedge_admin_token', adminToken);
+    } else {
+      localStorage.removeItem('turfedge_admin_token');
+    }
   }, [adminToken]);
 
-  const loadMeeting = useCallback(async (p: MeetingQueryParams) => {
+  const loadHistoryMeetings = useCallback(async () => {
     try {
-      const res = await fetchMeeting(p);
-      setMeeting(res.data);
-      setLastEtag(res.etag);
-      setLastCacheHeader(res.cacheHeader);
-      setError(null);
-      if (!hasAutoSelectedRaceRef.current && res.data.races.length > 0) {
-        hasAutoSelectedRaceRef.current = true;
-        const firstUpcoming = res.data.races.find((r) => r.race_status !== 'FINISHED');
-        setSelectedRaceNo(firstUpcoming ? firstUpcoming.race_no : res.data.races[0].race_no);
-      }
-    } catch (e) {
-      setError(String(e));
+      const data = await fetchMeetingsHistory();
+      setHistoryMeetings(data.meetings || []);
+    } catch {
+      // non-fatal
     }
   }, []);
+
+  const loadMeeting = useCallback(
+    async (p: MeetingQueryParams, target?: { meeting_date: string; venue: string } | null) => {
+      const activeTarget = target === undefined ? selectedMeetingRef.current : target;
+      const fullParams: MeetingQueryParams = activeTarget
+        ? { ...p, meeting_date: activeTarget.meeting_date, venue: activeTarget.venue }
+        : { ...p, meeting_date: undefined, venue: undefined };
+      try {
+        const res = await fetchMeeting(fullParams);
+        setMeeting(res.data);
+        setLastEtag(res.etag);
+        setLastCacheHeader(res.cacheHeader);
+        setError(null);
+        if (pendingJumpRaceRef.current !== null) {
+          const jumpNo = pendingJumpRaceRef.current;
+          pendingJumpRaceRef.current = null;
+          setSelectedRaceNo(jumpNo);
+          hasAutoSelectedRaceRef.current = true;
+        } else if (!hasAutoSelectedRaceRef.current && res.data.races.length > 0) {
+          hasAutoSelectedRaceRef.current = true;
+          const firstUpcoming = res.data.races.find((r) => r.race_status !== 'FINISHED');
+          setSelectedRaceNo(firstUpcoming ? firstUpcoming.race_no : res.data.races[0].race_no);
+        }
+      } catch (e) {
+        setError(String(e));
+      }
+    },
+    [],
+  );
 
   const loadLedger = useCallback(async () => {
     try {
@@ -133,8 +199,12 @@ export const App: React.FC = () => {
   }, []);
 
   useEffect(() => {
-    loadMeeting(params);
-  }, [params, loadMeeting]);
+    loadHistoryMeetings();
+  }, [loadHistoryMeetings]);
+
+  useEffect(() => {
+    loadMeeting(params, selectedMeeting);
+  }, [params, selectedMeeting, loadMeeting]);
 
   useEffect(() => {
     if (section === 'ledger') {
@@ -142,14 +212,16 @@ export const App: React.FC = () => {
     }
   }, [section, loadLedger]);
 
-  // Persistent single-flight SSE stream listener
+  // Persistent single-flight SSE stream listener (skips overwriting historical archive view)
   useEffect(() => {
     const es = new EventSource('/api/stream/odds');
     es.onopen = () => setSseConnected(true);
     es.addEventListener('status', () => setSseConnected(true));
     es.addEventListener('tick', () => {
       setSseConnected(true);
-      loadMeeting(paramsRef.current);
+      if (!selectedMeetingRef.current) {
+        loadMeeting(paramsRef.current, null);
+      }
     });
     es.onerror = () => setSseConnected(false);
     return () => {
@@ -158,9 +230,9 @@ export const App: React.FC = () => {
     };
   }, [loadMeeting]);
 
-  // 10-second live single-race HKJC odds polling (visible tab, non-frozen race)
+  // 10-second live single-race HKJC odds polling (only when viewing latest live meeting)
   useEffect(() => {
-    if (!meeting || meeting.data_mode !== 'HKJC_LIVE' || section !== 'race') return;
+    if (selectedMeeting || !meeting || meeting.data_mode !== 'HKJC_LIVE' || section !== 'race') return;
     const cur = meeting.races.find((r) => r.race_no === selectedRaceNo);
     if (!cur || cur.race_status === 'FINISHED' || cur.race_status === 'LOCKED_PRE_RACE') return;
 
@@ -173,17 +245,17 @@ export const App: React.FC = () => {
     };
 
     const tickOdds = async () => {
-      if (cancelled || document.visibilityState !== 'visible') return;
+      if (cancelled || document.visibilityState !== 'visible' || selectedMeetingRef.current) return;
       try {
         const res = await fetchRaceLiveOdds(selectedRaceNo, paramsRef.current);
         if (cancelled) return;
         if (res.needs_full_refresh) {
-          loadMeeting(paramsRef.current);
+          loadMeeting(paramsRef.current, null);
           return;
         }
         if (res.race && !res.frozen) {
           setMeeting((prev) => {
-            if (!prev) return prev;
+            if (!prev || prev.data_mode !== 'HKJC_LIVE') return prev;
             return {
               ...prev,
               races: prev.races.map((r) => (r.race_no === res.race_no ? (res.race as typeof r) : r)),
@@ -202,6 +274,7 @@ export const App: React.FC = () => {
       window.clearInterval(timer);
     };
   }, [
+    selectedMeeting,
     meeting?.data_mode,
     meeting?.meeting_date,
     meeting?.races.find((r) => r.race_no === selectedRaceNo)?.race_status,
@@ -210,16 +283,42 @@ export const App: React.FC = () => {
     loadMeeting,
   ]);
 
-  // Background full-card refresh every 60s for other races' lifecycle status
+  // Background full-card refresh every 60s (live mode only)
   useEffect(() => {
-    if (!meeting || meeting.data_mode !== 'HKJC_LIVE') return;
+    if (selectedMeeting || !meeting || meeting.data_mode !== 'HKJC_LIVE') return;
     const timer = window.setInterval(() => {
-      if (document.visibilityState === 'visible') {
-        loadMeeting(paramsRef.current);
+      if (document.visibilityState === 'visible' && !selectedMeetingRef.current) {
+        loadMeeting(paramsRef.current, null);
       }
     }, 60_000);
     return () => window.clearInterval(timer);
-  }, [meeting?.data_mode, loadMeeting]);
+  }, [selectedMeeting, meeting?.data_mode, loadMeeting]);
+
+  const handleSelectMeeting = useCallback((meetingDate: string | null, venue: string | null) => {
+    hasAutoSelectedRaceRef.current = false;
+    setLiveOddsTime(null);
+    if (!meetingDate) {
+      setSelectedMeeting(null);
+    } else {
+      setSelectedMeeting({ meeting_date: meetingDate, venue: venue || 'ST' });
+    }
+  }, []);
+
+  const handleOpenHistoryRace = useCallback(
+    (meetingDate: string, venue: string, raceNo: number) => {
+      pendingJumpRaceRef.current = raceNo;
+      setSelectedRaceNo(raceNo);
+      setSection('race');
+      setRaceSubTab('overview');
+      const liveItem = historyMeetings.find((m) => m.is_live);
+      if (liveItem && liveItem.meeting_date === meetingDate && liveItem.venue === venue) {
+        setSelectedMeeting(null);
+      } else {
+        setSelectedMeeting({ meeting_date: meetingDate, venue: venue || 'ST' });
+      }
+    },
+    [historyMeetings],
+  );
 
   const handleParamsChange = (patch: Partial<MeetingQueryParams>) => {
     setParams((prev) => ({ ...prev, ...patch }));
@@ -230,16 +329,10 @@ export const App: React.FC = () => {
     try {
       const res = await postAdminSyncLive(adminToken);
       if (!res.ok) {
-        showToast(
-          res.status === 401
-            ? t(lang, '需要 Admin Token 才可執行同步 (HTTP 401)', 'Admin Token required for sync (HTTP 401)')
-            : res.detail || `Error ${res.status}`,
-          'warn',
-        );
-        if (res.status === 401) setAdminOpen(true);
+        showAdminError(res.status, res.detail);
         return;
       }
-      await loadMeeting(params);
+      await loadMeeting(params, selectedMeeting);
       showToast(t(lang, `即時賠率已同步 (v${res.version})`, `Live odds synced (v${res.version})`), 'ok');
     } finally {
       setSyncing(false);
@@ -249,26 +342,22 @@ export const App: React.FC = () => {
   const handleSyncFull = async () => {
     const res = await postAdminSyncFull(adminToken);
     if (!res.ok) {
-      showToast(res.detail || `HTTP ${res.status}`, 'warn');
+      showAdminError(res.status, res.detail);
       return;
     }
-    await loadMeeting(params);
+    await loadMeeting(params, null);
+    setSelectedMeeting(null);
+    await loadHistoryMeetings();
     showToast(t(lang, `全場賽事已重置 (v${res.version})`, `Full card reloaded (v${res.version})`), 'ok');
   };
 
   const handleSyncAdvanced = async () => {
     const res = await postAdminSyncAdvanced(adminToken);
     if (!res.ok) {
-      showToast(
-        res.status === 401
-          ? t(lang, '需要 Admin Token 才可同步進階數據 (HTTP 401)', 'Admin Token required (HTTP 401)')
-          : res.detail || `HTTP ${res.status}`,
-        'warn',
-      );
-      if (res.status === 401) setAdminOpen(true);
+      showAdminError(res.status, res.detail);
       return;
     }
-    await loadMeeting(params);
+    await loadMeeting(params, selectedMeeting);
     const cov = res.coverage;
     showToast(
       cov
@@ -285,16 +374,10 @@ export const App: React.FC = () => {
   const handleSyncLifecycle = async () => {
     const res = await postAdminSyncLifecycle(adminToken);
     if (!res.ok) {
-      showToast(
-        res.status === 401
-          ? t(lang, '需要 Admin Token 才可同步賽果／作實 (HTTP 401)', 'Admin Token required (HTTP 401)')
-          : res.detail || `HTTP ${res.status}`,
-        'warn',
-      );
-      if (res.status === 401) setAdminOpen(true);
+      showAdminError(res.status, res.detail);
       return;
     }
-    await loadMeeting(params);
+    await Promise.all([loadMeeting(params, selectedMeeting), loadHistoryMeetings(), loadLedger()]);
     const lk = res.locked_races?.length ?? 0;
     const rc = res.results_captured?.length ?? 0;
     const sc = res.sectionals_synced?.length ?? 0;
@@ -311,10 +394,10 @@ export const App: React.FC = () => {
   const handleUploadCsv = async (file: File) => {
     const res = await postUploadCsv(file, adminToken);
     if (!res.ok) {
-      showToast(res.detail || `HTTP ${res.status}`, 'err');
+      showAdminError(res.status, res.detail);
       return;
     }
-    await loadMeeting(params);
+    await loadMeeting(params, selectedMeeting);
     showToast(
       t(lang, `已套用 ${res.rows_applied} 筆 CSV 覆蓋數據`, `Applied ${res.rows_applied} CSV overlay rows`),
       'ok',
@@ -324,7 +407,7 @@ export const App: React.FC = () => {
   const handleLockT2m = async (raceNo: number) => {
     if (!adminToken.trim()) {
       showToast(
-        t(lang, '請先在管理員面板填入 Admin Token 才能寫入 T-2m 帳本', 'Unlock Admin Token first to write T-2m locks'),
+        t(lang, '請先在管理員面板填入 Admin Token 才能寫入 T-2m 帳本', 'Enter Admin Token first to write T-2m locks'),
         'warn',
       );
       setAdminOpen(true);
@@ -334,16 +417,15 @@ export const App: React.FC = () => {
     try {
       const res = await postLockT2m(raceNo, params, adminToken);
       if (!res.ok) {
-        showToast(res.detail || `HTTP ${res.status}`, 'warn');
-        if (res.status === 401) setAdminOpen(true);
+        showAdminError(res.status, res.detail);
         return;
       }
       await loadLedger();
       showToast(
         t(
           lang,
-          `已鎖定 R${raceNo}（${res.tickets_locked} 注）並寫入 SQLite 帳本`,
-          `Locked R${raceNo} (${res.tickets_locked} tickets) into SQLite ledger`,
+          `已鎖定 R${raceNo}（${res.tickets_locked} 注）並寫入帳本`,
+          `Locked R${raceNo} (${res.tickets_locked} tickets) into ledger`,
         ),
         'ok',
       );
@@ -360,7 +442,7 @@ export const App: React.FC = () => {
     }
     const res = await postSettleLock(lockId, top4, adminToken);
     if (!res.ok) {
-      showToast(res.detail || `HTTP ${res.status}`, 'warn');
+      showAdminError(res.status, res.detail);
       return;
     }
     await loadLedger();
@@ -394,6 +476,10 @@ export const App: React.FC = () => {
     params.rebate !== DEFAULT_PARAMS.rebate ||
     params.min_ev !== DEFAULT_PARAMS.min_ev;
 
+  const selectedMeetingKey = selectedMeeting
+    ? `${selectedMeeting.meeting_date}|${selectedMeeting.venue}`
+    : 'LIVE';
+
   const fmtMtp = (r: typeof activeRace) => {
     if (!r) return '';
     if (r.race_status === 'FINISHED') return t(lang, '已完場', 'Official');
@@ -415,6 +501,9 @@ export const App: React.FC = () => {
     <div className="app-shell">
       <HeaderBar
         meeting={meeting}
+        historyMeetings={historyMeetings}
+        selectedMeetingKey={selectedMeetingKey}
+        onSelectMeeting={handleSelectMeeting}
         section={section}
         onSelectSection={setSection}
         lang={lang}
@@ -518,8 +607,13 @@ export const App: React.FC = () => {
             <>
               {raceSubTab === 'overview' && (
                 <RaceOverview
-                  key={activeRace.race_no}
+                  key={`${meeting.meeting_date}-${meeting.venue}-${activeRace.race_no}`}
                   race={activeRace}
+                  meetingDate={meeting.meeting_date}
+                  venue={meeting.venue}
+                  venueZh={meeting.venue_zh}
+                  dataMode={meeting.data_mode}
+                  telemetry={meeting.telemetry}
                   dailyCap={params.daily_cap}
                   totalDailyArmed={meeting.meeting_summary.total_armed_stake_hkd}
                   empiricalBias={meeting.empirical_bias ?? null}
@@ -528,6 +622,7 @@ export const App: React.FC = () => {
                   onLockT2m={handleLockT2m}
                   locking={locking}
                   onOpenBetBuilder={() => setRaceSubTab('evmatrix')}
+                  onToast={showToast}
                 />
               )}
 
@@ -591,13 +686,22 @@ export const App: React.FC = () => {
 
           {section === 'backtest' && (
             <Suspense fallback={lazyFallback}>
-              <BacktestCalibration lang={lang} meeting={meeting} />
+              <BacktestCalibration
+                lang={lang}
+                meeting={meeting}
+                onOpenHistoryRace={handleOpenHistoryRace}
+              />
             </Suspense>
           )}
 
           {section === 'ledger' && (
             <Suspense fallback={lazyFallback}>
-              <AuditLedger ledger={ledger} lang={lang} onSettle={handleSettle} />
+              <AuditLedger
+                ledger={ledger}
+                lang={lang}
+                onSettle={handleSettle}
+                onOpenHistoryRace={handleOpenHistoryRace}
+              />
             </Suspense>
           )}
         </div>

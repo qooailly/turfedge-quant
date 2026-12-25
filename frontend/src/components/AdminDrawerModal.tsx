@@ -179,6 +179,7 @@ export const AdminDrawerModal: React.FC<AdminDrawerModalProps> = ({
                   value={token}
                   onChange={(e) => onTokenChange(e.target.value)}
                   placeholder="X-Admin-Token"
+                  autoComplete="off"
                   style={{
                     flex: 1,
                     padding: '6px 9px',
@@ -189,20 +190,12 @@ export const AdminDrawerModal: React.FC<AdminDrawerModalProps> = ({
                     fontSize: 12,
                   }}
                 />
-                <button
-                  id="fill-demo-token-btn"
-                  type="button"
-                  className="btn"
-                  onClick={() => onTokenChange('turfedge-local-admin')}
-                >
-                  {t(lang, '填入預設', 'Use Local')}
-                </button>
               </div>
               <div style={{ fontSize: 10.5, color: 'var(--text-muted)', marginTop: 4 }}>
                 {t(
                   lang,
-                  '讀取公開；寫入／同步／鎖定受 X-Admin-Token 保護（預設：turfedge-local-admin）',
-                  'Reads are public; sync/lock/write routes require X-Admin-Token.',
+                  '讀取端點完全公開；寫入／同步／覆蓋 CSV／鎖定端點受環境變數 Secret ADMIN_TOKEN 保護（無預設密碼）。',
+                  'Reads are public; write/sync/CSV/lock routes require the ADMIN_TOKEN Secret (no default password).',
                 )}
               </div>
             </div>

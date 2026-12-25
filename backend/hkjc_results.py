@@ -156,9 +156,18 @@ def parse_local_results_html(html: str) -> Dict[str, Any]:
 
     div_table = ""
     for tb in tables:
-        if "派彩" in tb and "獨贏" in tb:
+        if tb == result_table:
+            continue
+        if "派彩" in tb and "獨贏" in tb and ("勝出組合" in tb or "彩池" in tb):
             div_table = tb
             break
+    if not div_table:
+        for tb in tables:
+            if tb == result_table:
+                continue
+            if "派彩" in tb and "獨贏" in tb:
+                div_table = tb
+                break
 
     dividends: Dict[str, List[Dict[str, Any]]] = {}
     if div_table:

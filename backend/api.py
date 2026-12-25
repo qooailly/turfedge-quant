@@ -13,6 +13,7 @@ from __future__ import annotations
 import asyncio
 import csv
 import hashlib
+import hmac
 import io
 import json
 import os
@@ -36,9 +37,12 @@ from .quant_engine import evaluate_meeting
 from .seed_data import build_seed_meeting
 from .storage import Storage
 
-ADMIN_TOKEN = os.getenv("TURFEDGE_ADMIN_TOKEN", "turfedge-local-admin")
 FRONTEND_DIST = Path(__file__).resolve().parent.parent / "frontend" / "dist"
 LIVE_POLL_INTERVAL_S = float(os.getenv("TURFEDGE_LIVE_POLL_SECONDS", "30"))
+
+
+def _get_admin_token() -> str:
+    return os.getenv("ADMIN_TOKEN", "").strip()
 
 
 class SettleRequest(BaseModel):
@@ -192,7 +196,13 @@ def require_admin(
 ) -> str:
     client_ip = request.client.host if request.client else "local"
     _enforce_rate_limit(client_ip)
-    if not x_admin_token or x_admin_token != ADMIN_TOKEN:
+    expected = _get_admin_token()
+    if not expected:
+        raise HTTPException(
+            status_code=500,
+            detail="ADMIN_TOKEN secret is not configured on this server.",
+        )
+    if not x_admin_token or not hmac.compare_digest(x_admin_token, expected):
         raise HTTPException(
             status_code=401,
             detail="Admin token required (X-Admin-Token). Read endpoints remain public.",
@@ -290,7 +300,7 @@ def _compute_meeting_cached(config: Dict[str, Any]) -> tuple[str, bytes, bool]:
         config,
         custom_overlays=overlays,
         empirical_bias=emp_bias,
-        finished_results=sorted(results_map.values(), key=lambda x: x.get("race_no", 0)),
+        finished_results=sorted(res_map.values(), key=lambda x: x.get("race_no", 0)),
     )
     payload["meta"] = {
         "state_version": state.version,
@@ -332,9 +342,201 @@ def health() -> Dict[str, Any]:
     }
 
 
+def _build_race_export_payload(meeting_eval: Dict[str, Any], race: Dict[str, Any]) -> Dict[str, Any]:
+    def _runner_signals(r: Dict[str, Any]) -> List[str]:
+        sigs: List[str] = []
+        win_od = float(r.get("tote_odds") or 0)
+        pla_od = r.get("place_odds")
+        if win_od >= 6.0 and pla_od is not None and 0 < float(pla_od) <= 2.0:
+            sigs.append("ABNORMAL_PLACE_FLOW")
+        sd = r.get("six_d") or {}
+        if sd.get("dual_resonance"):
+            sigs.append("DUAL_RESONANCE")
+        if r.get("steam_tag") == "STEAM":
+            sigs.append("STEAM")
+        if r.get("late_drifter_haircut") or sd.get("late_drift_5pct"):
+            sigs.append("DRIFT")
+        adv = r.get("advanced_profile") or {}
+        if adv.get("avg_final_400m_vs_field") is not None and float(adv["avg_final_400m_vs_field"]) >= 0.15:
+            sigs.append("FAST_FINISH_SECTIONAL")
+        if r.get("rating_delta") is not None and int(r["rating_delta"]) <= -2:
+            sigs.append(f"RATING_DROP_{abs(int(r['rating_delta']))}")
+        if r.get("role") == "FADED_FAV":
+            sigs.append("FADED_FAV")
+        return sigs
+
+    return {
+        "meeting_date": meeting_eval.get("meeting_date"),
+        "venue": meeting_eval.get("venue"),
+        "venue_zh": meeting_eval.get("venue_zh"),
+        "data_mode": meeting_eval.get("data_mode"),
+        "race_no": race.get("race_no"),
+        "race_name": race.get("race_name"),
+        "race_name_zh": race.get("race_name_zh"),
+        "post_time_hkt": race.get("post_time_hkt"),
+        "class_zh": race.get("class_zh"),
+        "rating_band": race.get("rating_band"),
+        "distance": race.get("distance"),
+        "surface": race.get("surface"),
+        "rail_config": race.get("rail_config"),
+        "going_zh": race.get("going_zh"),
+        "pace_regime_zh": race.get("pace_regime_zh"),
+        "race_status": race.get("race_status"),
+        "weights": race.get("weights"),
+        "telemetry": meeting_eval.get("telemetry"),
+        "official_result": race.get("official_result"),
+        "runners": [
+            {
+                "horse_no": r.get("horse_no"),
+                "horse_name_zh": r.get("horse_name_zh"),
+                "horse_name": r.get("horse_name"),
+                "brand_code": r.get("brand_code"),
+                "draw": r.get("draw"),
+                "jockey_zh": r.get("jockey_zh"),
+                "trainer_zh": r.get("trainer_zh"),
+                "wt": r.get("wt"),
+                "official_rating": r.get("official_rating"),
+                "running_style": r.get("running_style"),
+                "ih_index_v1": r.get("ih_index_v1"),
+                "p_model": r.get("p_model"),
+                "p_public": r.get("p_public"),
+                "p_final": r.get("p_final"),
+                "p_place": r.get("p_place"),
+                "tote_odds": r.get("tote_odds"),
+                "place_odds": r.get("place_odds"),
+                "expected_value": r.get("expected_value"),
+                "place_ev": r.get("place_ev"),
+                "abnormal_place_flow": bool(
+                    float(r.get("tote_odds") or 0) >= 6.0
+                    and r.get("place_odds") is not None
+                    and 0 < float(r["place_odds"]) <= 2.0
+                ),
+                "signals": _runner_signals(r),
+                "six_d_total_12": (r.get("six_d") or {}).get("total_12"),
+                "six_d_role": (r.get("six_d") or {}).get("six_d_role"),
+                "last_6_runs": r.get("last_6_runs"),
+            }
+            for r in race.get("runners", [])
+        ],
+    }
+
+
+def _load_archived_meeting_eval(meeting_date: str, venue: str, config: Dict[str, Any]) -> Dict[str, Any]:
+    norm_venue = "HV" if venue.upper() == "HV" else "ST"
+    arch = state.storage.get_meeting_card_archive(meeting_date, norm_venue)
+    if not arch:
+        raise HTTPException(status_code=404, detail=f"No archived meeting found for {meeting_date} {norm_venue}")
+    overlays = state.storage.get_overlays()
+    adv_map = state.storage.get_advanced_profiles()
+    locks_map = state.storage.get_pre_race_locks_for_meeting(meeting_date, norm_venue)
+    res_map = state.storage.get_official_results_for_meeting(meeting_date, norm_venue)
+    perf_map = state.storage.get_performance_for_meeting(meeting_date, norm_venue)
+    emp_bias = state.storage.get_empirical_track_bias_stats(meeting_date, norm_venue)
+
+    races = []
+    for rno in sorted(arch):
+        race = json.loads(json.dumps(arch[rno]))
+        lock = locks_map.get(rno)
+        res = res_map.get(rno)
+        perf = perf_map.get(rno)
+        race["pre_race_lock"] = lock
+        race["official_result"] = res
+        race["result_evaluation"] = perf
+        race["restored_from_archive"] = True
+        race["minutes_to_post"] = -1440
+        if lock:
+            apply_frozen_odds_to_race(race, lock)
+        elif res and res.get("finishers"):
+            sp_map = {int(f["horse_no"]): float(f["win_odds"]) for f in res["finishers"] if f.get("win_odds")}
+            for u in race.get("runners", []):
+                if int(u["horse_no"]) in sp_map:
+                    u["tote_odds"] = sp_map[int(u["horse_no"])]
+        race["race_status"] = "FINISHED" if res else ("LOCKED_PRE_RACE" if lock else "UPCOMING")
+        races.append(race)
+
+    venue_zh = "跑馬地" if norm_venue == "HV" else "沙田"
+    venue_en = "Happy Valley" if norm_venue == "HV" else "Sha Tin"
+    going = races[0].get("going", "GOOD") if races else "GOOD"
+    going_zh = races[0].get("going_zh", "好地") if races else "好地"
+    rails = sorted({r.get("rail_config", "A") for r in races})
+    raw = {
+        "data_mode": "HKJC_ARCHIVE",
+        "is_historical": True,
+        "meeting_date": meeting_date,
+        "venue": norm_venue,
+        "venue_zh": venue_zh,
+        "rail_summary": " + ".join(rails),
+        "last_synced_at": datetime.now(timezone.utc).isoformat(),
+        "telemetry": {
+            "going": going,
+            "going_zh": going_zh,
+            "penetrometer": None,
+            "clegg_hammer": None,
+            "temperature_c": None,
+            "rainfall_mm": None,
+            "humidity_pct": None,
+            "weather": f"{venue_en} Archived Meeting ({going})",
+            "weather_zh": f"{venue_zh} 歷史歸檔賽日（{going_zh}）",
+            "wind_label": "Archived",
+            "wind_zh": "歷史歸檔",
+        },
+        "source_status": {
+            "hkjc_official_results": {
+                "status": "Archived",
+                "detail_zh": f"歷史歸檔：{len(res_map)}/{len(races)} 場已保存官方賽果",
+                "detail_en": f"Archived: {len(res_map)}/{len(races)} official results saved",
+            }
+        },
+        "empirical_bias": emp_bias,
+        "races": races,
+    }
+    attach_advanced_profiles(raw, adv_map)
+    payload = evaluate_meeting(
+        raw,
+        config,
+        custom_overlays=overlays,
+        empirical_bias=emp_bias,
+        finished_results=sorted(res_map.values(), key=lambda x: x.get("race_no", 0)),
+    )
+    payload["data_mode"] = "HKJC_ARCHIVE"
+    payload["is_historical"] = True
+    payload["meta"] = {
+        "state_version": state.version,
+        "last_synced_at": raw["last_synced_at"],
+        "custom_overlays_count": len(overlays),
+        "betfair_mode": "none",
+    }
+    return payload
+
+
+@app.get("/api/meetings/history")
+def get_meetings_history() -> Dict[str, Any]:
+    live_date = state.raw_meeting.get("meeting_date", "")
+    live_venue = state.raw_meeting.get("venue", "ST")
+    archived = state.storage.list_archived_meetings()
+    items: List[Dict[str, Any]] = []
+    seen = set()
+    for a in archived:
+        is_live = a["meeting_date"] == live_date and a["venue"] == live_venue
+        seen.add((a["meeting_date"], a["venue"]))
+        items.append({**a, "is_live": is_live})
+    if live_date and (live_date, live_venue) not in seen:
+        items.insert(0, {
+            "meeting_date": live_date,
+            "venue": live_venue,
+            "venue_zh": "跑馬地" if live_venue == "HV" else "沙田",
+            "total_races": len(state.raw_meeting.get("races", [])),
+            "finished_races": 0,
+            "locked_races": 0,
+            "is_live": True,
+        })
+    items.sort(key=lambda x: (x["meeting_date"], 1 if x["is_live"] else 0, x["venue"]), reverse=True)
+    return {"live_meeting_date": live_date, "live_venue": live_venue, "meetings": items}
+
+
 @app.get("/api/results-archive")
 def get_results_archive() -> Dict[str, Any]:
-    return state.storage.get_results_archive_summary(120)
+    return state.storage.get_results_archive_summary(200)
 
 
 @app.get("/api/meeting")
@@ -351,10 +553,23 @@ def get_meeting(
     awt_rail: float = Query(default=0.0),
     awt_pace: float = Query(default=0.0),
     exclude_pc: bool = Query(default=False),
+    meeting_date: Optional[str] = Query(default=None),
+    venue: Optional[str] = Query(default=None),
 ) -> Response:
     config = _build_meeting_config(
         mode, bankroll, daily_cap, kelly, rebate, min_ev, turf_rail, turf_pace, awt_rail, awt_pace, exclude_pc
     )
+    req_date = (meeting_date or "").strip()
+    req_venue = (venue or "").strip().upper()
+    if req_date and (req_date != state.raw_meeting.get("meeting_date") or (req_venue and req_venue != state.raw_meeting.get("venue"))):
+        payload = _load_archived_meeting_eval(req_date, req_venue or "ST", config)
+        raw_bytes = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+        etag = f'"{hashlib.sha256(raw_bytes).hexdigest()[:20]}"'
+        return Response(
+            content=raw_bytes,
+            media_type="application/json; charset=utf-8",
+            headers={"ETag": etag, "Cache-Control": "public, max-age=60"},
+        )
     etag, body, was_hit = _compute_meeting_cached(config)
     headers = {
         "ETag": etag,
@@ -366,6 +581,39 @@ def get_meeting(
     if inm and inm.strip() == etag:
         return Response(status_code=304, headers=headers)
     return Response(content=body, media_type="application/json; charset=utf-8", headers=headers)
+
+
+@app.get("/api/race/{race_no}/export")
+def export_single_race(
+    race_no: int,
+    mode: str = Query(default="Mode B", pattern=r"^(Mode A|Mode B|T-2m Lock)$"),
+    bankroll: float = Query(default=10000.0),
+    daily_cap: float = Query(default=2500.0),
+    kelly: float = Query(default=0.25),
+    rebate: bool = Query(default=False),
+    min_ev: float = Query(default=1.06),
+    turf_rail: float = Query(default=0.0),
+    turf_pace: float = Query(default=0.0),
+    awt_rail: float = Query(default=0.0),
+    awt_pace: float = Query(default=0.0),
+    exclude_pc: bool = Query(default=False),
+    meeting_date: Optional[str] = Query(default=None),
+    venue: Optional[str] = Query(default=None),
+) -> Dict[str, Any]:
+    config = _build_meeting_config(
+        mode, bankroll, daily_cap, kelly, rebate, min_ev, turf_rail, turf_pace, awt_rail, awt_pace, exclude_pc
+    )
+    req_date = (meeting_date or "").strip()
+    req_venue = (venue or "").strip().upper()
+    if req_date and (req_date != state.raw_meeting.get("meeting_date") or (req_venue and req_venue != state.raw_meeting.get("venue"))):
+        meeting_eval = _load_archived_meeting_eval(req_date, req_venue or "ST", config)
+    else:
+        _, raw_bytes, _ = _compute_meeting_cached(config)
+        meeting_eval = json.loads(raw_bytes.decode("utf-8"))
+    race = next((r for r in meeting_eval.get("races", []) if r["race_no"] == race_no), None)
+    if not race:
+        raise HTTPException(status_code=404, detail=f"Race {race_no} not found")
+    return _build_race_export_payload(meeting_eval, race)
 
 
 @app.get("/api/snapshots/{race_no}")

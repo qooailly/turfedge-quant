@@ -571,31 +571,65 @@ def _classify_straight_wind(venue: str, dir_zh: Optional[str], mean_kph: Optiona
     return "CALM", "側微風"
 
 
+_WIND_STATION_EN = {
+    "沙田": "Sha Tin",
+    "京士柏": "King's Park",
+    "北角": "North Point",
+    "中環碼頭": "Central Pier",
+    "天星碼頭": "Star Ferry",
+    "黃竹坑": "Wong Chuk Hang",
+}
+
+_TEMP_STATION_EN = {
+    "沙田": "Sha Tin",
+    "跑馬地": "Happy Valley",
+    "香港天文台": "HKO HQ",
+    "香港公園": "Hong Kong Park",
+    "京士柏": "King's Park",
+}
+
+_RAIN_DISTRICT_EN = {
+    "沙田": "Sha Tin",
+    "灣仔": "Wan Chai",
+    "中西區": "Central & Western",
+    "東區": "Eastern",
+}
+
+
 def fetch_hko_wind(venue: str = "ST") -> Dict[str, Any]:
-    """Fetch real-time 10-min wind direction/speed for Sha Tin or King's Park from HKO CSV."""
+    """Fetch real-time 10-min wind direction/speed for ST or HV nearest stations from HKO CSV."""
+    is_hv = venue == "HV"
+    priority = ["京士柏", "北角", "中環碼頭", "天星碼頭", "黃竹坑"] if is_hv else ["沙田"]
     try:
         raw = _http_get_text(HKO_WIND_CSV_URL, timeout=4).lstrip("\ufeff")
-        target = "沙田" if venue == "ST" else "京士柏"
+        by_station: Dict[str, List[str]] = {}
         for line in raw.splitlines():
             cols = [c.strip() for c in line.split(",")]
-            if len(cols) >= 4 and cols[1] == target:
-                dir_zh = cols[2] or None
-                try:
-                    wind_kph: Optional[float] = float(cols[3])
-                except ValueError:
-                    wind_kph = None
-                try:
-                    gust_kph: Optional[float] = float(cols[4]) if len(cols) >= 5 and cols[4] else None
-                except ValueError:
-                    gust_kph = None
-                regime, regime_zh = _classify_straight_wind(venue, dir_zh, wind_kph)
-                return {
-                    "wind_dir_zh": dir_zh,
-                    "wind_kph": wind_kph,
-                    "wind_gust_kph": gust_kph,
-                    "wind_regime": regime,
-                    "wind_regime_zh": regime_zh,
-                }
+            if len(cols) >= 4 and cols[1]:
+                by_station[cols[1]] = cols
+        for target in priority:
+            cols = by_station.get(target)
+            if not cols:
+                continue
+            dir_zh = cols[2] or None
+            try:
+                wind_kph: Optional[float] = float(cols[3])
+            except ValueError:
+                wind_kph = None
+            try:
+                gust_kph: Optional[float] = float(cols[4]) if len(cols) >= 5 and cols[4] else None
+            except ValueError:
+                gust_kph = None
+            regime, regime_zh = _classify_straight_wind(venue, dir_zh, wind_kph)
+            return {
+                "wind_dir_zh": dir_zh,
+                "wind_kph": wind_kph,
+                "wind_gust_kph": gust_kph,
+                "wind_regime": regime,
+                "wind_regime_zh": regime_zh,
+                "station_zh": target,
+                "station_en": _WIND_STATION_EN.get(target, target),
+            }
     except Exception:
         pass
     return {
@@ -604,59 +638,74 @@ def fetch_hko_wind(venue: str = "ST") -> Dict[str, Any]:
         "wind_gust_kph": None,
         "wind_regime": "CALM",
         "wind_regime_zh": "微風",
+        "station_zh": None,
+        "station_en": None,
     }
 
 
 def fetch_hko_weather(venue: str = "ST") -> Dict[str, Any]:
     """Fetch real-time temperature, rainfall, humidity, and wind from HKO Open Data."""
-    wind = fetch_hko_wind(venue)
+    is_hv = venue == "HV"
+    norm_venue = "HV" if is_hv else "ST"
+    wind = fetch_hko_wind(norm_venue)
+    st_zh_note = f"（{wind['station_zh']}站）" if wind.get("station_zh") and wind["station_zh"] != ("跑馬地" if is_hv else "沙田") else ""
+    st_en_note = f" ({wind['station_en']})" if wind.get("station_en") and wind["station_en"] != ("Happy Valley" if is_hv else "Sha Tin") else ""
     wind_zh_snip = (
-        f" · {wind['wind_dir_zh']}風 {int(wind['wind_kph'])}km/h {wind['wind_regime_zh']}"
+        f" · {wind['wind_dir_zh']}風 {int(wind['wind_kph'])}km/h {wind['wind_regime_zh']}{st_zh_note}"
         if wind.get("wind_dir_zh") and wind.get("wind_kph") is not None
         else ""
     )
     wind_en_snip = (
-        f" · Wind {int(wind['wind_kph'])}km/h ({wind['wind_regime']})"
+        f" · {int(wind['wind_kph'])}km/h {wind['wind_regime']}{st_en_note}"
         if wind.get("wind_dir_zh") and wind.get("wind_kph") is not None
         else ""
     )
+    venue_zh = "跑馬地" if is_hv else "沙田"
+    venue_en = "Happy Valley" if is_hv else "Sha Tin"
     try:
         raw = _http_get_text(HKO_WEATHER_URL, timeout=6)
         data = json.loads(raw)
-        place_key = "沙田" if venue == "ST" else "京士柏"
-        st_temp = next(
-            (x["value"] for x in data.get("temperature", {}).get("data", []) if place_key in x.get("place", "")),
-            None,
-        ) or next(
-            (x["value"] for x in data.get("temperature", {}).get("data", []) if "沙田" in x.get("place", "")),
-            None,
-        )
-        st_rain = next(
-            (x["max"] for x in data.get("rainfall", {}).get("data", []) if place_key in x.get("place", "")),
-            None,
-        )
-        if st_rain is None:
-            st_rain = next(
-                (x["max"] for x in data.get("rainfall", {}).get("data", []) if "沙田" in x.get("place", "")),
-                0,
-            )
+        temp_priorities = ["跑馬地", "香港天文台", "香港公園", "京士柏"] if is_hv else ["沙田"]
+        rain_priorities = ["灣仔", "中西區", "東區"] if is_hv else ["沙田"]
+
+        st_temp: Optional[float] = None
+        temp_station = ""
+        for pk in temp_priorities:
+            hit = next((x for x in data.get("temperature", {}).get("data", []) if pk in x.get("place", "")), None)
+            if hit is not None and hit.get("value") is not None:
+                st_temp = hit["value"]
+                temp_station = pk
+                break
+
+        st_rain: float = 0
+        rain_district = "灣仔" if is_hv else "沙田"
+        for rk in rain_priorities:
+            hit = next((x for x in data.get("rainfall", {}).get("data", []) if rk in x.get("place", "")), None)
+            if hit is not None and hit.get("max") is not None:
+                st_rain = hit["max"]
+                rain_district = rk
+                break
+
         hum = next(
             (x["value"] for x in data.get("humidity", {}).get("data", [])),
             None,
         )
         temp_str = f"{st_temp}°C" if st_temp is not None else "—"
         hum_str = f"{hum}%" if hum is not None else "—"
-        venue_zh = "沙田" if venue == "ST" else "跑馬地"
+        temp_note_zh = f"({temp_station})" if temp_station and temp_station != venue_zh else ""
+        temp_note_en = f" ({_TEMP_STATION_EN.get(temp_station, temp_station)})" if temp_station and temp_station != venue_zh else ""
+        rain_label_zh = f"{rain_district}雨量" if is_hv else "降雨"
+        rain_label_en = f"{_RAIN_DISTRICT_EN.get(rain_district, rain_district)} Rain" if is_hv else "Rain"
         return {
             "ok": True,
             "temperature_c": st_temp,
             "rainfall_mm": st_rain,
             "humidity_pct": hum,
             "update_time": data.get("updateTime"),
-            "weather": f"{temp_str} · Rain {st_rain}mm · RH {hum_str}{wind_en_snip}",
-            "weather_zh": f"{venue_zh} {temp_str} · 降雨 {st_rain}mm · 濕度 {hum_str}{wind_zh_snip}",
-            "wind_label": f"{int(wind['wind_kph'])}km/h {wind['wind_regime']}" if wind.get("wind_kph") is not None else "HKO Live",
-            "wind_zh": f"{wind['wind_dir_zh']}風 {int(wind['wind_kph'])}km/h" if wind.get("wind_dir_zh") and wind.get("wind_kph") is not None else "天文台實時",
+            "weather": f"{venue_en} {temp_str}{temp_note_en} · RH {hum_str} · {rain_label_en} {st_rain}mm{wind_en_snip}",
+            "weather_zh": f"{venue_zh} {temp_str}{temp_note_zh} · 濕度 {hum_str} · {rain_label_zh} {st_rain}mm{wind_zh_snip}",
+            "wind_label": f"{int(wind['wind_kph'])}km/h {wind['wind_regime']}{st_en_note}" if wind.get("wind_kph") is not None else "HKO Live",
+            "wind_zh": f"{wind['wind_dir_zh']}風 {int(wind['wind_kph'])}km/h{st_zh_note}" if wind.get("wind_dir_zh") and wind.get("wind_kph") is not None else "天文台實時",
             **wind,
         }
     except Exception:
@@ -666,10 +715,10 @@ def fetch_hko_weather(venue: str = "ST") -> Dict[str, Any]:
             "rainfall_mm": None,
             "humidity_pct": None,
             "update_time": None,
-            "weather": f"HKO Unavailable{wind_en_snip}",
-            "weather_zh": f"天文台數據暫停{wind_zh_snip}",
-            "wind_label": f"{int(wind['wind_kph'])}km/h {wind['wind_regime']}" if wind.get("wind_kph") is not None else "—",
-            "wind_zh": f"{wind['wind_dir_zh']}風 {int(wind['wind_kph'])}km/h" if wind.get("wind_dir_zh") and wind.get("wind_kph") is not None else "—",
+            "weather": f"{venue_en} HKO Unavailable{wind_en_snip}",
+            "weather_zh": f"{venue_zh} 天文台數據暫停{wind_zh_snip}",
+            "wind_label": f"{int(wind['wind_kph'])}km/h {wind['wind_regime']}{st_en_note}" if wind.get("wind_kph") is not None else "—",
+            "wind_zh": f"{wind['wind_dir_zh']}風 {int(wind['wind_kph'])}km/h{st_zh_note}" if wind.get("wind_dir_zh") and wind.get("wind_kph") is not None else "—",
             **wind,
         }
 
@@ -1047,14 +1096,25 @@ def refresh_live_hkjc_odds(raw_meeting: Dict[str, Any], storage: Any = None) -> 
             except Exception:
                 pass
 
-    weather = fetch_hko_weather()
+    weather = fetch_hko_weather(venue)
     if weather.get("ok"):
         raw_meeting["telemetry"]["temperature_c"] = weather.get("temperature_c")
         raw_meeting["telemetry"]["rainfall_mm"] = weather.get("rainfall_mm")
         raw_meeting["telemetry"]["humidity_pct"] = weather.get("humidity_pct")
         raw_meeting["telemetry"]["weather"] = weather.get("weather")
         raw_meeting["telemetry"]["weather_zh"] = weather.get("weather_zh")
+        raw_meeting["telemetry"]["wind_label"] = weather.get("wind_label")
+        raw_meeting["telemetry"]["wind_zh"] = weather.get("wind_zh")
+        raw_meeting["telemetry"]["wind_dir_zh"] = weather.get("wind_dir_zh")
+        raw_meeting["telemetry"]["wind_kph"] = weather.get("wind_kph")
+        raw_meeting["telemetry"]["wind_gust_kph"] = weather.get("wind_gust_kph")
+        raw_meeting["telemetry"]["wind_regime"] = weather.get("wind_regime")
+        raw_meeting["telemetry"]["wind_regime_zh"] = weather.get("wind_regime_zh")
         raw_meeting["telemetry"]["hko_update_time"] = weather.get("update_time")
+        if "hko_weather" in raw_meeting.get("source_status", {}):
+            raw_meeting["source_status"]["hko_weather"]["status"] = "Live"
+            raw_meeting["source_status"]["hko_weather"]["detail_zh"] = weather.get("weather_zh") or "—"
+            raw_meeting["source_status"]["hko_weather"]["detail_en"] = weather.get("weather") or "—"
 
     if "hkjc_graphql_odds" in raw_meeting.get("source_status", {}):
         raw_meeting["source_status"]["hkjc_graphql_odds"]["status"] = "Live" if pools_ok > 0 else "Unavailable"

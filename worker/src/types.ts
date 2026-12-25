@@ -18,7 +18,7 @@ export interface Fetcher {
 export interface Env {
   DB: D1Database;
   ASSETS: Fetcher;
-  TURFEDGE_ADMIN_TOKEN?: string;
+  ADMIN_TOKEN?: string;
   BETFAIR_APP_KEY?: string;
 }
 

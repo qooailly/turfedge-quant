@@ -1,10 +1,13 @@
 import React from 'react';
 import { RefreshCw, Settings } from 'lucide-react';
 import { t } from '../i18n';
-import { Lang, MeetingResponse, Theme, TopSection } from '../types';
+import { HistoricalMeetingItem, Lang, MeetingResponse, Theme, TopSection } from '../types';
 
 interface HeaderBarProps {
   meeting: MeetingResponse | null;
+  historyMeetings: HistoricalMeetingItem[];
+  selectedMeetingKey: string;
+  onSelectMeeting: (meetingDate: string | null, venue: string | null) => void;
   section: TopSection;
   onSelectSection: (section: TopSection) => void;
   lang: Lang;
@@ -23,6 +26,9 @@ interface HeaderBarProps {
 
 export const HeaderBar: React.FC<HeaderBarProps> = ({
   meeting,
+  historyMeetings,
+  selectedMeetingKey,
+  onSelectMeeting,
   section,
   onSelectSection,
   lang,
@@ -39,6 +45,7 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
   children,
 }) => {
   const isLive = meeting?.data_mode === 'HKJC_LIVE';
+  const isArchive = meeting?.data_mode === 'HKJC_ARCHIVE' || Boolean(meeting?.is_historical);
 
   const navItems: Array<{ id: TopSection; zh: string; en: string }> = [
     { id: 'summary', zh: '全卡部署', en: 'Full Card' },
@@ -65,11 +72,55 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
               <h1 className="brand-title">TurfEdge</h1>
             </div>
 
-            <span className="meeting-pill mono" title={isLive ? 'HKJC Live Fixture' : 'Simulated Fixture'}>
-              {meeting
-                ? `${t(lang, meeting.venue_zh, meeting.venue)} ${meeting.meeting_date}`
-                : t(lang, '載入中…', 'Loading…')}
-            </span>
+            {historyMeetings.length > 0 ? (
+              <div style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+                <select
+                  id="meeting-history-select"
+                  className={`meeting-select mono ${isArchive ? 'is-archive' : ''}`}
+                  aria-label={t(lang, '切換賽日／歷史歸檔', 'Switch Meeting / History')}
+                  value={selectedMeetingKey}
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    if (val === 'LIVE') {
+                      onSelectMeeting(null, null);
+                    } else {
+                      const [dt, vn] = val.split('|');
+                      onSelectMeeting(dt, vn);
+                    }
+                  }}
+                >
+                  {historyMeetings.map((m) => {
+                    const key = m.is_live ? 'LIVE' : `${m.meeting_date}|${m.venue}`;
+                    const vLbl = lang === 'zh' ? m.venue_zh : m.venue;
+                    const suffix = m.is_live
+                      ? t(lang, `最新 ${m.total_races}場`, `LIVE ${m.total_races}R`)
+                      : t(lang, `歷史 ${m.finished_races}/${m.total_races}完場`, `ARC ${m.finished_races}/${m.total_races}`);
+                    return (
+                      <option key={`${m.meeting_date}|${m.venue}`} value={key}>
+                        {vLbl} {m.meeting_date} · {suffix}
+                      </option>
+                    );
+                  })}
+                </select>
+                {isArchive && (
+                  <button
+                    id="back-to-live-btn"
+                    type="button"
+                    className="btn"
+                    style={{ padding: '2px 7px', fontSize: 10.5 }}
+                    onClick={() => onSelectMeeting(null, null)}
+                  >
+                    {t(lang, '返回最新', 'Live')}
+                  </button>
+                )}
+              </div>
+            ) : (
+              <span className="meeting-pill mono" title={isLive ? 'HKJC Live Fixture' : isArchive ? 'HKJC Archive' : 'Simulated Fixture'}>
+                {meeting
+                  ? `${t(lang, meeting.venue_zh, meeting.venue)} ${meeting.meeting_date}`
+                  : t(lang, '載入中…', 'Loading…')}
+              </span>
+            )}
 
             <div className="header-divider" />
 
@@ -92,14 +143,18 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
             <div
               className="live-indicator"
               title={
-                isLive
+                isArchive
+                  ? t(lang, '檢視歷史歸檔賽日（官方賽果已凍結保存）', 'Viewing archived historical meeting (frozen official results)')
+                  : isLive
                   ? t(lang, '每 10 秒自動刷新當前場次 HKJC 即時賠率（無人開頁每 1 分鐘巡檢）', 'Auto-refreshes active race HKJC odds every 10s (1m cron)')
                   : t(lang, '離線模擬模式', 'Simulated Mode')
               }
             >
-              <span className={`live-dot ${(sseConnected || Boolean(liveOddsTime)) && isLive ? 'connected' : ''}`} />
+              <span className={`live-dot ${(sseConnected || Boolean(liveOddsTime)) && isLive ? 'connected' : isArchive ? 'archive' : ''}`} />
               <span className="mono">
-                {!isLive
+                {isArchive
+                  ? t(lang, '歷史歸檔', 'ARCHIVE')
+                  : !isLive
                   ? t(lang, '模擬', 'SIM')
                   : liveOddsTime
                   ? `${t(lang, '10s', '10s')} ${liveOddsTime}`
@@ -107,25 +162,27 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
                   ? t(lang, '即時', 'LIVE')
                   : t(lang, '連線', 'SYNC')}
               </span>
-              <button
-                id="quick-sync-btn"
-                type="button"
-                onClick={onQuickSync}
-                disabled={syncing}
-                aria-label={t(lang, '手動刷新賠率', 'Refresh live odds')}
-                title={t(lang, '手動刷新賠率 (需 Admin Token)', 'Refresh live odds (Admin)')}
-                style={{
-                  border: 'none',
-                  background: 'transparent',
-                  padding: '0 0 0 3px',
-                  display: 'inline-flex',
-                  alignItems: 'center',
-                  cursor: syncing ? 'wait' : 'pointer',
-                  color: 'var(--text-muted)',
-                }}
-              >
-                <RefreshCw size={11} className={syncing ? 'spin' : ''} />
-              </button>
+              {!isArchive && (
+                <button
+                  id="quick-sync-btn"
+                  type="button"
+                  onClick={onQuickSync}
+                  disabled={syncing}
+                  aria-label={t(lang, '手動刷新賠率', 'Refresh live odds')}
+                  title={t(lang, '手動刷新賠率 (需 Admin Token)', 'Refresh live odds (Admin)')}
+                  style={{
+                    border: 'none',
+                    background: 'transparent',
+                    padding: '0 0 0 3px',
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    cursor: syncing ? 'wait' : 'pointer',
+                    color: 'var(--text-muted)',
+                  }}
+                >
+                  <RefreshCw size={11} className={syncing ? 'spin' : ''} />
+                </button>
+              )}
             </div>
 
             <div className="seg-group" role="group" aria-label="Theme Switcher">

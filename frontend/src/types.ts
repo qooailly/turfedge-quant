@@ -16,6 +16,8 @@ export interface MeetingQueryParams {
   awt_rail: number;
   awt_pace: number;
   exclude_pc?: boolean;
+  meeting_date?: string;
+  venue?: string;
 }
 
 export interface SnapshotPoint {
@@ -508,7 +510,8 @@ export interface MeetingDeployment {
 
 export interface MeetingResponse {
   engine_version: string;
-  data_mode?: 'HKJC_LIVE' | 'OFFLINE_SEED';
+  data_mode?: 'HKJC_LIVE' | 'HKJC_ARCHIVE' | 'OFFLINE_SEED';
+  is_historical?: boolean;
   meeting_date: string;
   venue: string;
   venue_zh: string;
@@ -825,9 +828,49 @@ export interface BacktestResponse {
   }>;
 }
 
+export interface HistoricalMeetingItem {
+  meeting_date: string;
+  venue: string;
+  venue_zh: string;
+  total_races: number;
+  finished_races: number;
+  locked_races: number;
+  is_live: boolean;
+}
+
+export interface MeetingsHistoryResponse {
+  live_meeting_date: string;
+  live_venue: string;
+  meetings: HistoricalMeetingItem[];
+}
+
+export interface LedgerArchiveDetail {
+  banker_no: number | null;
+  banker_name_zh: string;
+  banker_odds: number | null;
+  legs: number[];
+  banker_won: boolean;
+  banker_placed: boolean;
+  qin_1b4l_hit: boolean;
+  qin_1b4l_return: number;
+  qpl_1b4l_hits: number;
+  qpl_1b4l_return: number;
+  tri_1b4l_hit: boolean;
+  tri_1b4l_return: number;
+  win_div: number | null;
+  qin_div: number | null;
+  tri_div: number | null;
+  winner_draw: number | null;
+  surface: string;
+  distance: number;
+  rail_config: string;
+  has_pre_race_lock: boolean;
+}
+
 export interface LedgerEntry {
   id: number;
   meeting_date: string;
+  venue?: string;
   race_no: number;
   race_name_zh: string;
   race_name_en: string;
@@ -843,6 +886,9 @@ export interface LedgerEntry {
   payout_hkd: number | null;
   pnl_hkd: number | null;
   settled_at: string | null;
+  record_source?: 'MANUAL_T2M' | 'AUTO_PRE_RACE_LOCK' | 'OFFICIAL_ARCHIVE';
+  can_manual_settle?: boolean;
+  archive_detail?: LedgerArchiveDetail | null;
 }
 
 export interface LedgerResponse {
@@ -854,6 +900,10 @@ export interface LedgerResponse {
     settled_stake_hkd: number;
     settled_pnl_hkd: number;
     settled_roi_pct: number;
+    manual_entries_count?: number;
+    live_archive_count?: number;
+    meetings_count?: number;
+    archive_kpis?: ResultsArchiveResponse['kpis'] | null;
   };
   entries: LedgerEntry[];
 }

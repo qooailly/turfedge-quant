@@ -30,6 +30,8 @@ export async function fetchMeeting(params: MeetingQueryParams): Promise<MeetingF
     awt_pace: String(params.awt_pace),
     exclude_pc: String(Boolean(params.exclude_pc)),
   });
+  if (params.meeting_date) qs.set('meeting_date', params.meeting_date);
+  if (params.venue) qs.set('venue', params.venue);
   const key = qs.toString();
   const headers: Record<string, string> = {};
   if (lastMeetingKey === key && lastMeetingEtag) {
@@ -56,6 +58,12 @@ export async function fetchMeeting(params: MeetingQueryParams): Promise<MeetingF
   lastMeetingEtag = etag;
   lastMeetingData = data;
   return { data, etag, status: res.status, cacheHeader };
+}
+
+export async function fetchMeetingsHistory(): Promise<import('./types').MeetingsHistoryResponse> {
+  const res = await fetch('/api/meetings/history');
+  if (!res.ok) throw new Error(`HTTP ${res.status}: Failed to load meetings history`);
+  return res.json();
 }
 
 export interface RaceLiveOddsResult {

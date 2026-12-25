@@ -705,13 +705,43 @@ function classifyStraightWind(
   return { regime: "CALM", regime_zh: "側微風" };
 }
 
+const WIND_STATION_EN: Record<string, string> = {
+  沙田: "Sha Tin",
+  京士柏: "King's Park",
+  北角: "North Point",
+  中環碼頭: "Central Pier",
+  天星碼頭: "Star Ferry",
+  黃竹坑: "Wong Chuk Hang",
+};
+
+const TEMP_STATION_EN: Record<string, string> = {
+  沙田: "Sha Tin",
+  跑馬地: "Happy Valley",
+  香港天文台: "HKO HQ",
+  香港公園: "Hong Kong Park",
+  京士柏: "King's Park",
+};
+
+const RAIN_DISTRICT_EN: Record<string, string> = {
+  沙田: "Sha Tin",
+  灣仔: "Wan Chai",
+  中西區: "Central & Western",
+  東區: "Eastern",
+};
+
 async function fetchHkoWind(venue: string): Promise<{
   wind_dir_zh: string | null;
   wind_kph: number | null;
   wind_gust_kph: number | null;
   wind_regime: "HEADWIND" | "TAILWIND" | "CROSSWIND" | "CALM";
   wind_regime_zh: string;
+  station_zh: string | null;
+  station_en: string | null;
 }> {
+  const isHv = venue === "HV";
+  const priority = isHv
+    ? ["京士柏", "北角", "中環碼頭", "天星碼頭", "黃竹坑"]
+    : ["沙田"];
   const ac = new AbortController();
   const timer = setTimeout(() => ac.abort(), 3500);
   try {
@@ -721,24 +751,31 @@ async function fetchHkoWind(venue: string): Promise<{
     });
     if (!resp.ok) throw new Error(`HKO Wind HTTP ${resp.status}`);
     const csv = (await resp.text()).replace(/^\uFEFF/, "");
-    const target = venue === "ST" ? "沙田" : "京士柏";
+    const byStation = new Map<string, string[]>();
     for (const line of csv.split(/\r?\n/)) {
       const cols = line.split(",").map((s) => s.trim());
-      if (cols.length >= 4 && cols[1] === target) {
-        const dirZh = cols[2] || null;
-        const meanVal = Number(cols[3]);
-        const gustVal = cols[4] ? Number(cols[4]) : NaN;
-        const windKph = Number.isFinite(meanVal) ? meanVal : null;
-        const gustKph = Number.isFinite(gustVal) ? gustVal : null;
-        const { regime, regime_zh } = classifyStraightWind(venue, dirZh, windKph);
-        return {
-          wind_dir_zh: dirZh,
-          wind_kph: windKph,
-          wind_gust_kph: gustKph,
-          wind_regime: regime,
-          wind_regime_zh: regime_zh,
-        };
+      if (cols.length >= 4 && cols[1]) {
+        byStation.set(cols[1], cols);
       }
+    }
+    for (const target of priority) {
+      const cols = byStation.get(target);
+      if (!cols) continue;
+      const dirZh = cols[2] || null;
+      const meanVal = Number(cols[3]);
+      const gustVal = cols[4] ? Number(cols[4]) : NaN;
+      const windKph = Number.isFinite(meanVal) ? meanVal : null;
+      const gustKph = Number.isFinite(gustVal) ? gustVal : null;
+      const { regime, regime_zh } = classifyStraightWind(venue, dirZh, windKph);
+      return {
+        wind_dir_zh: dirZh,
+        wind_kph: windKph,
+        wind_gust_kph: gustKph,
+        wind_regime: regime,
+        wind_regime_zh: regime_zh,
+        station_zh: target,
+        station_en: WIND_STATION_EN[target] ?? target,
+      };
     }
   } catch {
     // Non-fatal fallback
@@ -751,10 +788,14 @@ async function fetchHkoWind(venue: string): Promise<{
     wind_gust_kph: null,
     wind_regime: "CALM",
     wind_regime_zh: "微風",
+    station_zh: null,
+    station_en: null,
   };
 }
 
 export async function fetchHkoWeather(venue = "ST") {
+  const isHv = venue === "HV";
+  const normVenue = isHv ? "HV" : "ST";
   const [wxRes, windRes] = await Promise.allSettled([
     (async () => {
       const ac = new AbortController();
@@ -767,7 +808,7 @@ export async function fetchHkoWeather(venue = "ST") {
         clearTimeout(timer);
       }
     })(),
-    fetchHkoWind(venue),
+    fetchHkoWind(normVenue),
   ]);
 
   const wind =
@@ -779,41 +820,78 @@ export async function fetchHkoWeather(venue = "ST") {
           wind_gust_kph: null,
           wind_regime: "CALM" as const,
           wind_regime_zh: "微風",
+          station_zh: null,
+          station_en: null,
         };
+  const windStationZhNote =
+    wind.station_zh && wind.station_zh !== (isHv ? "跑馬地" : "沙田")
+      ? `（${wind.station_zh}站）`
+      : "";
+  const windStationEnNote =
+    wind.station_en && wind.station_en !== (isHv ? "Happy Valley" : "Sha Tin")
+      ? ` (${wind.station_en})`
+      : "";
   const windSnippetZh =
     wind.wind_dir_zh && wind.wind_kph !== null
-      ? ` · ${wind.wind_dir_zh}風 ${wind.wind_kph}km/h ${wind.wind_regime_zh}`
+      ? ` · ${wind.wind_dir_zh}風 ${wind.wind_kph}km/h ${wind.wind_regime_zh}${windStationZhNote}`
       : "";
   const windSnippetEn =
     wind.wind_dir_zh && wind.wind_kph !== null
-      ? ` · Wind ${wind.wind_kph}km/h (${wind.wind_regime})`
+      ? ` · ${wind.wind_kph}km/h ${wind.wind_regime}${windStationEnNote}`
       : "";
+
+  const venueLabelZh = isHv ? "跑馬地" : "沙田";
+  const venueLabelEn = isHv ? "Happy Valley" : "Sha Tin";
 
   if (wxRes.status === "fulfilled") {
     const data = wxRes.value;
-    const placeKey = venue === "ST" ? "沙田" : "京士柏";
-    const temp =
-      data.temperature?.data?.find((x) => (x.place ?? "").includes(placeKey))?.value ??
-      data.temperature?.data?.find((x) => (x.place ?? "").includes("沙田"))?.value ??
-      null;
-    const rain =
-      data.rainfall?.data?.find((x) => (x.place ?? "").includes(placeKey))?.max ??
-      data.rainfall?.data?.find((x) => (x.place ?? "").includes("沙田"))?.max ??
-      0;
+    const tempPriorities = isHv
+      ? ["跑馬地", "香港天文台", "香港公園", "京士柏"]
+      : ["沙田"];
+    const rainPriorities = isHv
+      ? ["灣仔", "中西區", "東區"]
+      : ["沙田"];
+
+    let temp: number | null = null;
+    let tempStation = "";
+    for (const pk of tempPriorities) {
+      const hit = data.temperature?.data?.find((x) => (x.place ?? "").includes(pk));
+      if (hit && Number.isFinite(hit.value)) {
+        temp = hit.value;
+        tempStation = pk;
+        break;
+      }
+    }
+
+    let rain = 0;
+    let rainDistrict = isHv ? "灣仔" : "沙田";
+    for (const rk of rainPriorities) {
+      const hit = data.rainfall?.data?.find((x) => (x.place ?? "").includes(rk));
+      if (hit && Number.isFinite(hit.max)) {
+        rain = hit.max;
+        rainDistrict = rk;
+        break;
+      }
+    }
+
     const hum = data.humidity?.data?.[0]?.value ?? null;
     const tStr = temp !== null ? `${temp}°C` : "—";
     const hStr = hum !== null ? `${hum}%` : "—";
-    const venueLabel = venue === "ST" ? "沙田" : "跑馬地";
+    const tempNoteZh = tempStation && tempStation !== venueLabelZh ? `(${tempStation})` : "";
+    const tempNoteEn = tempStation && tempStation !== venueLabelZh ? ` (${TEMP_STATION_EN[tempStation] ?? tempStation})` : "";
+    const rainLabelZh = isHv ? `${rainDistrict}雨量` : "降雨";
+    const rainLabelEn = isHv ? `${RAIN_DISTRICT_EN[rainDistrict] ?? rainDistrict} Rain` : "Rain";
+
     return {
       ok: true,
       temperature_c: temp,
       rainfall_mm: rain,
       humidity_pct: hum,
       update_time: data.updateTime ?? null,
-      weather: `${tStr} · Rain ${rain}mm · RH ${hStr}${windSnippetEn}`,
-      weather_zh: `${venueLabel} ${tStr} · 降雨 ${rain}mm · 濕度 ${hStr}${windSnippetZh}`,
-      wind_label: wind.wind_kph !== null ? `${wind.wind_kph}km/h ${wind.wind_regime}` : "HKO Live",
-      wind_zh: wind.wind_dir_zh && wind.wind_kph !== null ? `${wind.wind_dir_zh}風 ${wind.wind_kph}km/h` : "天文台實時",
+      weather: `${venueLabelEn} ${tStr}${tempNoteEn} · RH ${hStr} · ${rainLabelEn} ${rain}mm${windSnippetEn}`,
+      weather_zh: `${venueLabelZh} ${tStr}${tempNoteZh} · 濕度 ${hStr} · ${rainLabelZh} ${rain}mm${windSnippetZh}`,
+      wind_label: wind.wind_kph !== null ? `${wind.wind_kph}km/h ${wind.wind_regime}${windStationEnNote}` : "HKO Live",
+      wind_zh: wind.wind_dir_zh && wind.wind_kph !== null ? `${wind.wind_dir_zh}風 ${wind.wind_kph}km/h${windStationZhNote}` : "天文台實時",
       ...wind,
     };
   }
@@ -823,10 +901,10 @@ export async function fetchHkoWeather(venue = "ST") {
     rainfall_mm: null,
     humidity_pct: null,
     update_time: null,
-    weather: `HKO Unavailable${windSnippetEn}`,
-    weather_zh: `天文台數據暫停${windSnippetZh}`,
-    wind_label: wind.wind_kph !== null ? `${wind.wind_kph}km/h ${wind.wind_regime}` : "—",
-    wind_zh: wind.wind_dir_zh && wind.wind_kph !== null ? `${wind.wind_dir_zh}風 ${wind.wind_kph}km/h` : "—",
+    weather: `${venueLabelEn} HKO Unavailable${windSnippetEn}`,
+    weather_zh: `${venueLabelZh} 天文台數據暫停${windSnippetZh}`,
+    wind_label: wind.wind_kph !== null ? `${wind.wind_kph}km/h ${wind.wind_regime}${windStationEnNote}` : "—",
+    wind_zh: wind.wind_dir_zh && wind.wind_kph !== null ? `${wind.wind_dir_zh}風 ${wind.wind_kph}km/h${windStationZhNote}` : "—",
     ...wind,
   };
 }
@@ -1018,7 +1096,7 @@ export async function refreshMeetingOddsOnly(rawMeeting: RawMeeting): Promise<{
     Promise.allSettled(
       rawMeeting.races.map((r) => fetchRaceOddsGql(rawMeeting.meeting_date, rawMeeting.venue, r.race_no)),
     ),
-    fetchHkoWeather(),
+    fetchHkoWeather(rawMeeting.venue === "HV" ? "HV" : "ST"),
   ]);
 
   let racesRefreshed = 0;
@@ -1049,7 +1127,19 @@ export async function refreshMeetingOddsOnly(rawMeeting: RawMeeting): Promise<{
     rawMeeting.telemetry.humidity_pct = weather.humidity_pct;
     rawMeeting.telemetry.weather = weather.weather;
     rawMeeting.telemetry.weather_zh = weather.weather_zh;
+    rawMeeting.telemetry.wind_label = weather.wind_label;
+    rawMeeting.telemetry.wind_zh = weather.wind_zh;
+    rawMeeting.telemetry.wind_dir_zh = weather.wind_dir_zh;
+    rawMeeting.telemetry.wind_kph = weather.wind_kph;
+    rawMeeting.telemetry.wind_gust_kph = weather.wind_gust_kph;
+    rawMeeting.telemetry.wind_regime = weather.wind_regime;
+    rawMeeting.telemetry.wind_regime_zh = weather.wind_regime_zh;
     rawMeeting.telemetry.hko_update_time = weather.update_time;
+    if (rawMeeting.source_status.hko_weather) {
+      rawMeeting.source_status.hko_weather.status = "Live";
+      rawMeeting.source_status.hko_weather.detail_zh = weather.weather_zh;
+      rawMeeting.source_status.hko_weather.detail_en = weather.weather;
+    }
   }
   rawMeeting.last_synced_at = new Date().toISOString();
   if (rawMeeting.source_status.hkjc_graphql_odds) {

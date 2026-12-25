@@ -2,10 +2,14 @@ import {
   autoSettleLedgerByRace,
   getAdvancedProfiles,
   getEmpiricalTrackBiasStats,
+  getMeetingCardArchive,
   getOfficialResultsForMeeting,
   getPreRaceLocksForMeeting,
+  getSyncMeta,
+  listIncompleteArchivedRaces,
   markResultSectionalSynced,
   recordOddsSnapshotsBatch,
+  setSyncMeta,
   upsertHistoricalPerformance,
   upsertHorseProfilesBatch,
   upsertMeetingCardArchiveBatch,
@@ -210,11 +214,22 @@ export function parseLocalResultsHtml(html: string): {
   }
 
   // 2. Parse official dividends table (handles HTML rowspan for 位置 / 位置Q)
+  // Always skip resultTable so horse names like 「幸運派彩」 never shadow the dividends table.
   let divTable = "";
   for (const tb of tables) {
-    if (tb.includes("派彩") && tb.includes("獨贏")) {
+    if (tb === resultTable) continue;
+    if (tb.includes("派彩") && tb.includes("獨贏") && (tb.includes("勝出組合") || tb.includes("彩池"))) {
       divTable = tb;
       break;
+    }
+  }
+  if (!divTable) {
+    for (const tb of tables) {
+      if (tb === resultTable) continue;
+      if (tb.includes("派彩") && tb.includes("獨贏")) {
+        divTable = tb;
+        break;
+      }
     }
   }
 
@@ -486,9 +501,24 @@ export async function runLifecycleTick(
   const lockedSet = new Set(Object.keys(existingLocks).map(Number));
   const finishedSet = new Set(Object.keys(existingResults).map(Number));
 
-  // Archive canonical upcoming/unlocked cards so HKJC shifts never erase them
+  // Archive canonical upcoming/unlocked cards only when missing or once per 30m on race day (prevents D1 write burn)
   if (meeting.data_mode === "HKJC_LIVE") {
-    await upsertMeetingCardArchiveBatch(db, meetingDate, venue, meeting.races, lockedSet, finishedSet);
+    const existingCards = await getMeetingCardArchive(db, meetingDate, venue);
+    const missingCards = meeting.races.filter(
+      (r) => r.runners.length > 0 && !existingCards[r.race_no] && !lockedSet.has(r.race_no) && !finishedSet.has(r.race_no),
+    );
+    const metaKey = `card_archive_ts:${meetingDate}:${venue}`;
+    const lastTsStr = await getSyncMeta(db, metaKey);
+    const lastTs = lastTsStr ? Number(lastTsStr) : 0;
+    const shouldRefreshRaceDay =
+      meetingDate === nowHkt.isoDate && nowMs - (Number.isFinite(lastTs) ? lastTs : 0) >= 30 * 60 * 1000;
+    if (missingCards.length > 0) {
+      await upsertMeetingCardArchiveBatch(db, meetingDate, venue, missingCards, lockedSet, finishedSet);
+      await setSyncMeta(db, metaKey, String(nowMs));
+    } else if (shouldRefreshRaceDay) {
+      await upsertMeetingCardArchiveBatch(db, meetingDate, venue, meeting.races, lockedSet, finishedSet);
+      await setSyncMeta(db, metaKey, String(nowMs));
+    }
   }
 
   const lockedRaces: number[] = [];
@@ -849,6 +879,125 @@ export async function runLifecycleTick(
       ),
     );
     await recomputeSectionalAggregates(db, activeBrands, refreshedAdv);
+  }
+
+  // Phase C: Self-clean legacy fake 2026-12-16 rows & catch up missed past archived meeting races
+  if (maxResultFetches > 0 && resultsCaptured.length === 0 && resultCandidates.length === 0) {
+    try {
+      await db
+        .prepare("DELETE FROM t2m_audit_ledger WHERE meeting_date = '2026-12-16' AND id <= 3")
+        .run()
+        .catch(() => {});
+      const missed = await listIncompleteArchivedRaces(db, nowHkt.isoDate, 2);
+      for (const m of missed) {
+        let raceObj: RawRace;
+        try {
+          raceObj = JSON.parse(m.raw_race_json) as RawRace;
+        } catch {
+          continue;
+        }
+        const slashDate = isoToSlash(m.meeting_date);
+        const url = `${HKJC_RESULTS_URL}?racedate=${slashDate}&Racecourse=${m.venue}&RaceNo=${m.race_no}`;
+        const html = await fetchText(url);
+        const parsed = parseLocalResultsHtml(html);
+        if (!parsed.isOfficial) continue;
+        const official: OfficialRaceResult = {
+          meeting_date: m.meeting_date,
+          venue: m.venue,
+          race_no: m.race_no,
+          race_name_zh: raceObj.race_name_zh || `第 ${m.race_no} 場`,
+          surface: raceObj.surface || "Turf",
+          rail_config: raceObj.rail_config || "A",
+          distance: raceObj.distance || 1400,
+          going_zh: raceObj.going_zh || "好地",
+          race_class_zh: raceObj.class_zh || "",
+          field_size: parsed.fieldSize,
+          top4: parsed.top4,
+          finishers: parsed.finishers,
+          dividends: parsed.dividends,
+          winner_draw: parsed.winnerDraw,
+          winner_early_pos: parsed.winnerEarlyPos,
+          top3_avg_draw_pct: parsed.top3AvgDrawPct,
+          top3_avg_early_pct: parsed.top3AvgEarlyPct,
+          sectional_synced: false,
+          fetched_at: nowIso,
+        };
+        await upsertOfficialResult(db, official);
+        const mLocks = await getPreRaceLocksForMeeting(db, m.meeting_date, m.venue);
+        const lk = mLocks[m.race_no];
+        let evalSrc: {
+          has_pre_race_lock: boolean;
+          banker_no: number | null;
+          legs: number[];
+          runners_eval?: Array<{ horse_no: number; p_model: number; p_public: number; p_final: number }>;
+        };
+        if (lk) {
+          evalSrc = {
+            has_pre_race_lock: true,
+            banker_no: lk.banker_no,
+            legs: lk.legs.map((x) => x.horse_no),
+            runners_eval: lk.runners_eval,
+          };
+        } else {
+          const tempRace: RawRace = {
+            ...raceObj,
+            runners: (raceObj.runners || []).map((u) => {
+              const fin = parsed.finishers.find((f) => f.horse_no === u.horse_no);
+              return fin?.win_odds ? { ...u, tote_odds: fin.win_odds } : { ...u };
+            }),
+          };
+          const tmpEval = evaluateMeeting(
+            {
+              ...meeting,
+              meeting_date: m.meeting_date,
+              venue: m.venue,
+              venue_zh: m.venue === "HV" ? "跑馬地" : "沙田",
+              races: [tempRace],
+            },
+            {
+              mode: "T-2m Lock",
+              bankroll_hkd: 10000,
+              daily_cap_hkd: 2500,
+              kelly_fraction_mult: 0.25,
+              rebate_active: false,
+              min_ev: 1.06,
+              intraday_bias: { Turf: { theta_rail: 0, theta_pace: 0 }, AWT: { theta_rail: 0, theta_pace: 0 } },
+            },
+            {},
+          );
+          const evR = tmpEval.races[0];
+          const sorted = [...evR.runners].sort((a, b) => b.p_final - a.p_final);
+          const bNo = evR.strategy.value_anchor?.horse_no ?? sorted[0]?.horse_no ?? null;
+          evalSrc = {
+            has_pre_race_lock: false,
+            banker_no: bNo,
+            legs: sorted.filter((x) => x.horse_no !== bNo).slice(0, 4).map((x) => x.horse_no),
+            runners_eval: evR.runners.map((u) => ({
+              horse_no: u.horse_no,
+              p_model: u.p_model,
+              p_public: u.p_public,
+              p_final: u.p_final,
+            })),
+          };
+        }
+        const perf = evaluateRacePerformance(evalSrc, official);
+        await upsertHistoricalPerformance(
+          db,
+          {
+            meeting_date: m.meeting_date,
+            venue: m.venue,
+            race_no: m.race_no,
+            surface: official.surface,
+            rail_config: official.rail_config,
+            distance: official.distance,
+          },
+          perf,
+        );
+        ledgerSettled += await autoSettleLedgerByRace(db, m.meeting_date, m.race_no, parsed.top4, parsed.dividends);
+      }
+    } catch {
+      // Non-fatal catchup
+    }
   }
 
   const updatedBias = await getEmpiricalTrackBiasStats(db, meetingDate, venue);

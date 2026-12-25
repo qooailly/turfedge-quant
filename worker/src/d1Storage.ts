@@ -36,19 +36,69 @@ interface SnapshotRow {
   aus_odds: number | null;
 }
 
-export async function listLedger(db: D1Database) {
+export async function listLedger(
+  db: D1Database,
+  archiveOverride?: Awaited<ReturnType<typeof getResultsArchiveSummary>>,
+) {
   try {
-    const { results } = await db
-      .prepare("SELECT * FROM t2m_audit_ledger ORDER BY id DESC")
-      .all<LedgerRow>();
+    const [{ results: manualRows }, archive, pendingLockRes, cardVenueRes] = await Promise.all([
+      db
+        .prepare(
+          "SELECT * FROM t2m_audit_ledger WHERE NOT (meeting_date = '2026-12-16' AND id <= 3) ORDER BY id DESC",
+        )
+        .all<LedgerRow>(),
+      archiveOverride ? Promise.resolve(archiveOverride) : getResultsArchiveSummary(db, 200),
+      db
+        .prepare(
+          `SELECT l.meeting_date, l.venue, l.race_no, l.post_time_hkt, l.locked_at,
+                  l.minutes_before_post, l.banker_no, l.banker_name_zh, l.banker_odds,
+                  l.legs_json, l.alpha_used
+           FROM race_pre_race_locks l
+           LEFT JOIN race_official_results r
+             ON l.meeting_date = r.meeting_date AND l.venue = r.venue AND l.race_no = r.race_no
+           WHERE r.race_no IS NULL
+           ORDER BY l.meeting_date DESC, l.race_no DESC`,
+        )
+        .all<{
+          meeting_date: string;
+          venue: string;
+          race_no: number;
+          post_time_hkt: string | null;
+          locked_at: string;
+          minutes_before_post: number | null;
+          banker_no: number | null;
+          banker_name_zh: string | null;
+          banker_odds: number | null;
+          legs_json: string;
+          alpha_used: number | null;
+        }>(),
+      db
+        .prepare(
+          `SELECT meeting_date, venue, race_no, race_name_zh FROM meeting_card_archive`,
+        )
+        .all<{ meeting_date: string; venue: string; race_no: number; race_name_zh: string | null }>(),
+    ]);
+
+    const cardMeta = new Map<string, { venue: string; race_name_zh: string }>();
+    for (const c of cardVenueRes.results || []) {
+      cardMeta.set(`${c.meeting_date}:${c.race_no}`, {
+        venue: c.venue,
+        race_name_zh: c.race_name_zh || "",
+      });
+    }
 
     let settledStake = 0;
     let settledPnl = 0;
     let lockedStake = 0;
+    const meetings = new Set<string>();
 
-    const entries = (results || []).map((r) => {
-      const tickets = JSON.parse(r.tickets_json) as PortfolioTicket[];
+    const manualEntries = (manualRows || []).map((r) => {
+      const tickets = JSON.parse(r.tickets_json || "[]") as PortfolioTicket[];
       const top4 = r.result_top4_json ? (JSON.parse(r.result_top4_json) as number[]) : null;
+      const meta = cardMeta.get(`${r.meeting_date}:${r.race_no}`);
+      const venue = meta?.venue || "";
+      if (venue) meetings.add(`${r.meeting_date}:${venue}`);
+      else meetings.add(r.meeting_date);
       if (r.status === "SETTLED") {
         settledStake += Number(r.total_stake_hkd);
         settledPnl += Number(r.pnl_hkd ?? 0);
@@ -58,6 +108,7 @@ export async function listLedger(db: D1Database) {
       return {
         id: r.id,
         meeting_date: r.meeting_date,
+        venue,
         race_no: r.race_no,
         race_name_zh: r.race_name_zh,
         race_name_en: r.race_name_en,
@@ -73,7 +124,146 @@ export async function listLedger(db: D1Database) {
         payout_hkd: r.payout_hkd,
         pnl_hkd: r.pnl_hkd,
         settled_at: r.settled_at,
+        record_source: "MANUAL_T2M" as const,
+        can_manual_settle: r.status === "LOCKED",
+        archive_detail: null,
       };
+    });
+
+    const build1B4LTickets = (bankerNo: number | null, legs: number[], stakeEach = 10): PortfolioTicket[] => {
+      if (bankerNo === null || !legs.length) return [];
+      return legs.map((lg) => ({
+        pool: "QIN" as const,
+        selection: `${Math.min(bankerNo, lg)}-${Math.max(bankerNo, lg)}`,
+        horse_nos: [bankerNo, lg],
+        label: `連贏 #${bankerNo}+#${lg}`,
+        label_en: `QIN #${bankerNo}+#${lg}`,
+        prob: 0,
+        odds: 0,
+        ev: 0,
+        kelly_fraction: 0,
+        preview_stake_hkd: stakeEach,
+        stake_hkd: stakeEach,
+        status: "SETTLED",
+        uses_faded_fav: false,
+      }));
+    };
+
+    let synthId = -1;
+    const archiveEntries = archive.races.map((rc) => {
+      meetings.add(`${rc.meeting_date}:${rc.venue}`);
+      const tickets = build1B4LTickets(rc.banker_no, rc.legs, 10);
+      const stake = 40;
+      const payout = Math.round(rc.qin_1b4l_return * 10) / 10;
+      const pnl = Math.round((payout - stake) * 10) / 10;
+      settledStake += stake;
+      settledPnl += pnl;
+      return {
+        id: synthId--,
+        meeting_date: rc.meeting_date,
+        venue: rc.venue,
+        race_no: rc.race_no,
+        race_name_zh: rc.race_name_zh,
+        race_name_en: `${rc.venue} R${rc.race_no}`,
+        locked_at: rc.locked_at || `${rc.meeting_date}T00:00:00Z`,
+        execution_mode: rc.has_pre_race_lock ? "T-3m Auto Lock" : "Official Archive",
+        alpha_used: 0,
+        strategy_type: "VALUE_ANCHOR",
+        tickets,
+        total_stake_hkd: stake,
+        avg_ev: 0,
+        status: "SETTLED" as const,
+        result_top4: rc.top4,
+        payout_hkd: payout,
+        pnl_hkd: pnl,
+        settled_at: rc.locked_at || `${rc.meeting_date}T00:00:00Z`,
+        record_source: rc.has_pre_race_lock
+          ? ("AUTO_PRE_RACE_LOCK" as const)
+          : ("OFFICIAL_ARCHIVE" as const),
+        can_manual_settle: false,
+        archive_detail: {
+          banker_no: rc.banker_no,
+          banker_name_zh: rc.banker_name_zh,
+          banker_odds: rc.banker_odds,
+          legs: rc.legs,
+          banker_won: rc.banker_won,
+          banker_placed: rc.banker_placed,
+          qin_1b4l_hit: rc.qin_1b4l_hit,
+          qin_1b4l_return: rc.qin_1b4l_return,
+          qpl_1b4l_hits: rc.qpl_1b4l_hits,
+          qpl_1b4l_return: rc.qpl_1b4l_return,
+          tri_1b4l_hit: rc.tri_1b4l_hit,
+          tri_1b4l_return: rc.tri_1b4l_return,
+          win_div: rc.win_div,
+          qin_div: rc.qin_div,
+          tri_div: rc.tri_div,
+          winner_draw: rc.winner_draw,
+          surface: rc.surface,
+          distance: rc.distance,
+          rail_config: rc.rail_config,
+          has_pre_race_lock: rc.has_pre_race_lock,
+        },
+      };
+    });
+
+    const pendingLockEntries = (pendingLockRes.results || []).map((lk) => {
+      const legsRaw = JSON.parse(lk.legs_json || "[]") as Array<{ horse_no: number }>;
+      const legNos = legsRaw.map((x) => Number(x.horse_no)).filter((n) => n > 0);
+      const tickets = build1B4LTickets(lk.banker_no, legNos, 10);
+      const stake = tickets.length * 10;
+      const meta = cardMeta.get(`${lk.meeting_date}:${lk.race_no}`);
+      meetings.add(`${lk.meeting_date}:${lk.venue}`);
+      lockedStake += stake;
+      return {
+        id: synthId--,
+        meeting_date: lk.meeting_date,
+        venue: lk.venue,
+        race_no: Number(lk.race_no),
+        race_name_zh: meta?.race_name_zh || `${lk.venue} 第 ${lk.race_no} 場`,
+        race_name_en: `${lk.venue} R${lk.race_no}`,
+        locked_at: lk.locked_at,
+        execution_mode: "T-3m Auto Lock",
+        alpha_used: lk.alpha_used ?? 0,
+        strategy_type: "VALUE_ANCHOR",
+        tickets,
+        total_stake_hkd: stake,
+        avg_ev: 0,
+        status: "LOCKED" as const,
+        result_top4: null,
+        payout_hkd: null,
+        pnl_hkd: null,
+        settled_at: null,
+        record_source: "AUTO_PRE_RACE_LOCK" as const,
+        can_manual_settle: false,
+        archive_detail: {
+          banker_no: lk.banker_no,
+          banker_name_zh: lk.banker_name_zh || "",
+          banker_odds: lk.banker_odds,
+          legs: legNos,
+          banker_won: false,
+          banker_placed: false,
+          qin_1b4l_hit: false,
+          qin_1b4l_return: 0,
+          qpl_1b4l_hits: 0,
+          qpl_1b4l_return: 0,
+          tri_1b4l_hit: false,
+          tri_1b4l_return: 0,
+          win_div: null,
+          qin_div: null,
+          tri_div: null,
+          winner_draw: null,
+          surface: "",
+          distance: 0,
+          rail_config: "",
+          has_pre_race_lock: true,
+        },
+      };
+    });
+
+    const entries = [...manualEntries, ...pendingLockEntries, ...archiveEntries].sort((a, b) => {
+      if (a.meeting_date !== b.meeting_date) return a.meeting_date < b.meeting_date ? 1 : -1;
+      if (a.race_no !== b.race_no) return b.race_no - a.race_no;
+      return b.id - a.id;
     });
 
     return {
@@ -86,6 +276,10 @@ export async function listLedger(db: D1Database) {
         settled_pnl_hkd: Math.round(settledPnl),
         settled_roi_pct:
           settledStake > 0 ? Math.round((settledPnl / settledStake) * 10000) / 100 : 0,
+        manual_entries_count: manualEntries.length,
+        live_archive_count: archiveEntries.length + pendingLockEntries.length,
+        meetings_count: meetings.size,
+        archive_kpis: archive.kpis,
       },
       entries,
     };
@@ -99,6 +293,10 @@ export async function listLedger(db: D1Database) {
         settled_stake_hkd: 0,
         settled_pnl_hkd: 0,
         settled_roi_pct: 0,
+        manual_entries_count: 0,
+        live_archive_count: 0,
+        meetings_count: 0,
+        archive_kpis: null,
       },
       entries: [],
     };
@@ -1536,6 +1734,108 @@ export async function getHistoricalBiasRows(
         top3_avg_draw_pct: number | null;
         top3_avg_early_pct: number | null;
       }>();
+    return results || [];
+  } catch {
+    return [];
+  }
+}
+
+export interface ArchivedMeetingSummary {
+  meeting_date: string;
+  venue: string;
+  venue_zh: string;
+  total_races: number;
+  finished_races: number;
+  locked_races: number;
+}
+
+export async function listArchivedMeetings(db: D1Database): Promise<ArchivedMeetingSummary[]> {
+  try {
+    const [{ results: cardRows }, { results: resRows }, { results: lockRows }] = await Promise.all([
+      db
+        .prepare(
+          `SELECT meeting_date, venue, COUNT(*) AS cnt
+           FROM meeting_card_archive
+           GROUP BY meeting_date, venue
+           ORDER BY meeting_date DESC, venue ASC
+           LIMIT 60`,
+        )
+        .all<{ meeting_date: string; venue: string; cnt: number }>(),
+      db
+        .prepare(
+          `SELECT meeting_date, venue, COUNT(*) AS cnt
+           FROM race_official_results
+           GROUP BY meeting_date, venue`,
+        )
+        .all<{ meeting_date: string; venue: string; cnt: number }>(),
+      db
+        .prepare(
+          `SELECT meeting_date, venue, COUNT(*) AS cnt
+           FROM race_pre_race_locks
+           GROUP BY meeting_date, venue`,
+        )
+        .all<{ meeting_date: string; venue: string; cnt: number }>(),
+    ]);
+
+    const finMap = new Map<string, number>();
+    for (const r of resRows || []) finMap.set(`${r.meeting_date}:${r.venue}`, Number(r.cnt));
+    const lockMap = new Map<string, number>();
+    for (const l of lockRows || []) lockMap.set(`${l.meeting_date}:${l.venue}`, Number(l.cnt));
+
+    const merged = new Map<string, ArchivedMeetingSummary>();
+    for (const c of cardRows || []) {
+      const k = `${c.meeting_date}:${c.venue}`;
+      merged.set(k, {
+        meeting_date: c.meeting_date,
+        venue: c.venue,
+        venue_zh: c.venue === "HV" ? "跑馬地" : "沙田",
+        total_races: Number(c.cnt),
+        finished_races: finMap.get(k) ?? 0,
+        locked_races: lockMap.get(k) ?? 0,
+      });
+    }
+    // Include meetings present in official results even if card archive had fewer rows
+    for (const r of resRows || []) {
+      const k = `${r.meeting_date}:${r.venue}`;
+      if (!merged.has(k)) {
+        merged.set(k, {
+          meeting_date: r.meeting_date,
+          venue: r.venue,
+          venue_zh: r.venue === "HV" ? "跑馬地" : "沙田",
+          total_races: Number(r.cnt),
+          finished_races: Number(r.cnt),
+          locked_races: lockMap.get(k) ?? 0,
+        });
+      }
+    }
+
+    return Array.from(merged.values()).sort((a, b) => {
+      if (a.meeting_date !== b.meeting_date) return a.meeting_date < b.meeting_date ? 1 : -1;
+      return a.venue.localeCompare(b.venue);
+    });
+  } catch {
+    return [];
+  }
+}
+
+export async function listIncompleteArchivedRaces(
+  db: D1Database,
+  beforeIsoDate: string,
+  limit = 2,
+): Promise<Array<{ meeting_date: string; venue: string; race_no: number; raw_race_json: string }>> {
+  try {
+    const { results } = await db
+      .prepare(
+        `SELECT c.meeting_date, c.venue, c.race_no, c.raw_race_json
+         FROM meeting_card_archive c
+         LEFT JOIN race_official_results r
+           ON c.meeting_date = r.meeting_date AND c.venue = r.venue AND c.race_no = r.race_no
+         WHERE c.meeting_date < ? AND r.race_no IS NULL
+         ORDER BY c.meeting_date DESC, c.race_no ASC
+         LIMIT ?`,
+      )
+      .bind(beforeIsoDate, limit)
+      .all<{ meeting_date: string; venue: string; race_no: number; raw_race_json: string }>();
     return results || [];
   } catch {
     return [];

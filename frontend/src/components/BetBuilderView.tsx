@@ -44,6 +44,7 @@ export const BetBuilderView: React.FC<BetBuilderViewProps> = ({
   const [matrixMetric, setMatrixMetric] = useState<'EV' | 'ODDS' | 'PROB'>('EV');
   const [showAllStrip, setShowAllStrip] = useState(false);
   const [showAllMatrix, setShowAllMatrix] = useState(false);
+  const [minHitFilter, setMinHitFilter] = useState(true);
   const [selectedPair, setSelectedPair] = useState<{ rowNo: number; colNo: number } | null>(null);
   const [totalStake, setTotalStake] = useState<number>(40);
 
@@ -119,6 +120,32 @@ export const BetBuilderView: React.FC<BetBuilderViewProps> = ({
       ? mx.qpl_prob ?? mx.qin_prob
       : mx.fct_prob;
 
+  const minHitThreshold = matrixPool === 'QIN' ? 0.02 : matrixPool === 'QPL' ? 0.05 : 0.01;
+
+  const { topMatrixPairs, filteredNoiseCount } = useMemo(() => {
+    const candidates: Array<{ rowNo: number; colNo: number; prob: number; odds: number; ev: number }> = [];
+    let noiseCount = 0;
+    const isSymmetric = matrixPool !== 'FCT';
+    for (const i of matrixIndices) {
+      for (const j of matrixIndices) {
+        if (i === j) continue;
+        if (isSymmetric && j < i) continue;
+        const pr = activeProbM[i]?.[j] ?? 0;
+        const ev = activeEvM[i]?.[j] ?? null;
+        const od = activeOddsM[i]?.[j] ?? null;
+        if (pr < minHitThreshold) {
+          noiseCount++;
+          if (minHitFilter) continue;
+        }
+        if (ev !== null && od !== null && od > 0) {
+          candidates.push({ rowNo: mx.horse_nos[i], colNo: mx.horse_nos[j], prob: pr, odds: od, ev });
+        }
+      }
+    }
+    candidates.sort((a, b) => b.ev - a.ev);
+    return { topMatrixPairs: candidates.slice(0, 4), filteredNoiseCount: noiseCount };
+  }, [matrixIndices, matrixPool, activeProbM, activeEvM, activeOddsM, minHitThreshold, minHitFilter, mx.horse_nos]);
+
   const runnerByNo = (no: number) => race.runners.find((r) => r.horse_no === no);
 
   const selectedDetail = useMemo(() => {
@@ -133,12 +160,13 @@ export const BetBuilderView: React.FC<BetBuilderViewProps> = ({
       rowName: runnerByNo(selectedPair.rowNo),
       colName: runnerByNo(selectedPair.colNo),
       prob: pr,
+      meetsMinHit: pr >= minHitThreshold,
       fairOdds: pr > 1e-6 ? 1 / pr : null,
       minPlus5: pr > 1e-6 ? 1.05 / pr : null,
       liveOdds: activeOddsM[i]?.[j] ?? null,
       ev: activeEvM[i]?.[j] ?? null,
     };
-  }, [selectedPair, mx, activeProbM, activeOddsM, activeEvM, race.runners]);
+  }, [selectedPair, mx, activeProbM, activeOddsM, activeEvM, race.runners, minHitThreshold]);
 
   const assignBanker = (no: number) => {
     setBankerNo(no);
@@ -410,6 +438,59 @@ export const BetBuilderView: React.FC<BetBuilderViewProps> = ({
               </div>
             </div>
 
+            <div className="matrix-filter-bar">
+              <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                <button
+                  id="matrix-min-hit-toggle"
+                  type="button"
+                  className={`matrix-filter-toggle ${minHitFilter ? 'active' : ''}`}
+                  aria-pressed={minHitFilter}
+                  onClick={() => setMinHitFilter((v) => !v)}
+                >
+                  <span>
+                    {t(
+                      lang,
+                      `最低命中率過濾（${matrixPool === 'QPL' ? 'QPL ≥ 5.0%' : matrixPool === 'QIN' ? 'QIN ≥ 2.0%' : 'FCT ≥ 1.0%'}）`,
+                      `Min Hit Filter (${matrixPool === 'QPL' ? 'QPL ≥ 5.0%' : matrixPool === 'QIN' ? 'QIN ≥ 2.0%' : 'FCT ≥ 1.0%'})`,
+                    )}
+                  </span>
+                  <span className="mono" style={{ fontWeight: 700 }}>
+                    {minHitFilter ? t(lang, '開啟', 'ON') : t(lang, '關閉', 'OFF')}
+                  </span>
+                </button>
+                <span className="text-muted">
+                  {minHitFilter
+                    ? t(
+                        lang,
+                        `已隱藏 ${filteredNoiseCount} 個低命中長尾噪音高亮`,
+                        `Suppressing ${filteredNoiseCount} low-hit longshot noise cells`,
+                      )
+                    : t(lang, '顯示全部冷配（含 <1% 低命中組合）', 'Showing all combos incl. <1% longshots')}
+                </span>
+              </div>
+
+              {topMatrixPairs.length > 0 && (
+                <div style={{ display: 'flex', alignItems: 'center', gap: 5, flexWrap: 'wrap' }}>
+                  <span className="text-muted">{t(lang, '最高 EV：', 'Top EV:')}</span>
+                  {topMatrixPairs.map((p) => (
+                    <button
+                      key={`top-${p.rowNo}-${p.colNo}`}
+                      type="button"
+                      className="btn mono"
+                      style={{ padding: '2px 6px', fontSize: 10.5 }}
+                      onClick={() => setSelectedPair({ rowNo: p.rowNo, colNo: p.colNo })}
+                    >
+                      #{p.rowNo}{matrixPool === 'FCT' ? '→' : '+'}#{p.colNo}{' '}
+                      <span className={p.ev >= effMinEv ? 'text-emerald' : 'text-secondary'}>
+                        {p.ev.toFixed(2)}
+                      </span>{' '}
+                      <span className="text-muted">({(p.prob * 100).toFixed(1)}%)</span>
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+
             {selectedDetail && (
               <div className="bb-pair-strip">
                 <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '4px 12px', fontSize: 12 }}>
@@ -439,6 +520,15 @@ export const BetBuilderView: React.FC<BetBuilderViewProps> = ({
                       {fmtEv(selectedDetail.ev)}
                     </strong>
                   </span>
+                  {minHitFilter && !selectedDetail.meetsMinHit && (
+                    <span className="tag tag-amber">
+                      {t(
+                        lang,
+                        `低於命中率門檻 (${(minHitThreshold * 100).toFixed(1)}%)，預設不高亮`,
+                        `Below ${(minHitThreshold * 100).toFixed(1)}% min hit gate`,
+                      )}
+                    </span>
+                  )}
                 </div>
                 <button
                   type="button"
@@ -480,20 +570,22 @@ export const BetBuilderView: React.FC<BetBuilderViewProps> = ({
                           const od = activeOddsM[i]?.[j] ?? null;
                           const pr = activeProbM[i]?.[j] ?? 0;
                           const isSelected = selectedPair?.rowNo === rowNo && selectedPair?.colNo === colNo;
+                          const failsMinHit = minHitFilter && pr < minHitThreshold;
                           let cls = 'matrix-ev-neutral';
-                          if (ev !== null) {
+                          if (failsMinHit) {
+                            cls = 'matrix-ev-filtered';
+                          } else if (ev !== null) {
                             if (ev >= 1.2) cls = 'matrix-ev-high';
                             else if (ev >= effMinEv) cls = 'matrix-ev-mid';
                             else if (ev < 0.95) cls = 'matrix-ev-low';
                           }
-                          const dim = pr < 0.01 && matrixPool !== 'QPL';
                           return (
                             <td
                               key={colNo}
                               className={`matrix-cell ${cls} ${isSelected ? 'bb-cell-selected' : ''}`}
-                              style={{ opacity: dim ? 0.52 : 1, cursor: 'pointer' }}
+                              style={{ cursor: 'pointer' }}
                               onClick={() => setSelectedPair({ rowNo, colNo })}
-                              title={`#${rowNo}-${colNo} | Hit ${(pr * 100).toFixed(2)}% | Odds ${fmtOdds(od)} | EV ${fmtEv(ev)}`}
+                              title={`#${rowNo}-${colNo} | Hit ${(pr * 100).toFixed(2)}% | Odds ${fmtOdds(od)} | EV ${fmtEv(ev)}${failsMinHit ? ' (Filtered < min hit)' : ''}`}
                             >
                               {matrixMetric === 'EV'
                                 ? fmtEv(ev)

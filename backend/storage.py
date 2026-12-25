@@ -253,45 +253,7 @@ class Storage:
                     ],
                 )
 
-            ledger_count = conn.execute("SELECT COUNT(*) FROM t2m_audit_ledger").fetchone()[0]
-            if ledger_count == 0:
-                samples = [
-                    (
-                        "2026-12-16", 3, "跑馬地第三班 1200米（快活谷）", "HAPPY VALLEY C3 1200M",
-                        "2026-12-16T20:08:00+08:00", "T-2m Lock", 0.201, "FADE_FAV_VALUE_ANCHOR",
-                        json.dumps([
-                            {"pool": "WIN", "selection": "#5", "horse_nos": [5], "label": "#5 港灣飛鷹", "label_en": "#5 HARBOUR HAWK", "odds": 6.8, "prob": 0.172, "ev": 1.17, "stake_hkd": 120.0},
-                            {"pool": "QIN", "selection": "2-5", "horse_nos": [2, 5], "label": "#2+#5 駿速/港灣飛鷹", "label_en": "#2+#5 SWIFT/HAWK", "odds": 14.5, "prob": 0.081, "ev": 1.17, "stake_hkd": 90.0},
-                        ], ensure_ascii=False),
-                        210.0, 1.17, "SETTLED", json.dumps([5, 2, 9, 4]), 1305.0, 1095.0, "2026-12-16T20:14:30+08:00",
-                    ),
-                    (
-                        "2026-12-16", 5, "跑馬地第四班 1650米（快活谷）", "HAPPY VALLEY C4 1650M",
-                        "2026-12-16T21:08:00+08:00", "T-2m Lock", 0.178, "PASS_NO_EDGE",
-                        json.dumps([], ensure_ascii=False),
-                        0.0, 0.0, "SETTLED", json.dumps([1, 6, 3, 8]), 0.0, 0.0, "2026-12-16T21:14:15+08:00",
-                    ),
-                    (
-                        "2026-12-16", 7, "跑馬地第二班 1650米（快活谷）", "HAPPY VALLEY C2 1650M",
-                        "2026-12-16T22:13:00+08:00", "T-2m Lock", 0.219, "VALUE_ANCHOR",
-                        json.dumps([
-                            {"pool": "WIN", "selection": "#7", "horse_nos": [7], "label": "#7 星輝稜鏡", "label_en": "#7 STARLIGHT PRISM", "odds": 5.4, "prob": 0.205, "ev": 1.11, "stake_hkd": 140.0},
-                            {"pool": "FCT", "selection": "7>3", "horse_nos": [7, 3], "label": "#7→#3 星輝/雷鳴", "label_en": "#7→#3 PRISM/THUNDER", "odds": 22.0, "prob": 0.056, "ev": 1.23, "stake_hkd": 70.0},
-                        ], ensure_ascii=False),
-                        210.0, 1.17, "SETTLED", json.dumps([3, 7, 1, 10]), 0.0, -210.0, "2026-12-16T22:19:40+08:00",
-                    ),
-                ]
-                conn.executemany(
-                    """
-                    INSERT INTO t2m_audit_ledger (
-                        meeting_date, race_no, race_name_zh, race_name_en,
-                        locked_at, execution_mode, alpha_used, strategy_type,
-                        tickets_json, total_stake_hkd, avg_ev, status,
-                        result_top4_json, payout_hkd, pnl_hkd, settled_at
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                    """,
-                    samples,
-                )
+            # Do NOT seed fake 2026-12-16 demo ledger records; real live results populate unified ledger automatically.
 
     def get_backtest_summary(self) -> Dict[str, Any]:
         with self._connect() as conn:
@@ -424,25 +386,68 @@ class Storage:
         }
 
     def list_ledger(self) -> Dict[str, Any]:
+        archive = self.get_results_archive_summary(200)
         with self._connect() as conn:
             rows = conn.execute("SELECT * FROM t2m_audit_ledger ORDER BY id DESC").fetchall()
+            pending_locks = conn.execute(
+                """
+                SELECT l.meeting_date, l.venue, l.race_no, l.locked_at,
+                       l.banker_no, l.banker_name_zh, l.banker_odds, l.legs_json, l.alpha_used
+                FROM race_pre_race_locks l
+                LEFT JOIN race_official_results r
+                  ON l.meeting_date = r.meeting_date AND l.venue = r.venue AND l.race_no = r.race_no
+                WHERE r.race_no IS NULL
+                ORDER BY l.meeting_date DESC, l.race_no DESC
+                """
+            ).fetchall()
+            card_rows = conn.execute(
+                "SELECT meeting_date, venue, race_no, race_name_zh FROM meeting_card_archive"
+            ).fetchall()
 
-        entries = []
+        card_meta = {(c["meeting_date"], int(c["race_no"])): (c["venue"], c["race_name_zh"] or "") for c in card_rows}
+        meetings = set()
         settled_stake = 0.0
         settled_pnl = 0.0
         locked_stake = 0.0
 
+        def _build_1b4l_tickets(banker_no: Optional[int], legs: List[int], stake_each: float = 10.0) -> List[Dict[str, Any]]:
+            if banker_no is None or not legs:
+                return []
+            return [
+                {
+                    "pool": "QIN",
+                    "selection": f"{min(banker_no, lg)}-{max(banker_no, lg)}",
+                    "horse_nos": [banker_no, lg],
+                    "label": f"連贏 #{banker_no}+#{lg}",
+                    "label_en": f"QIN #{banker_no}+#{lg}",
+                    "prob": 0,
+                    "odds": 0,
+                    "ev": 0,
+                    "kelly_fraction": 0,
+                    "preview_stake_hkd": stake_each,
+                    "stake_hkd": stake_each,
+                    "status": "SETTLED",
+                    "uses_faded_fav": False,
+                }
+                for lg in legs
+            ]
+
+        manual_entries = []
         for r in rows:
-            tickets = json.loads(r["tickets_json"])
+            tickets = json.loads(r["tickets_json"] or "[]")
             top4 = json.loads(r["result_top4_json"]) if r["result_top4_json"] else None
+            meta = card_meta.get((r["meeting_date"], int(r["race_no"])))
+            venue = meta[0] if meta else ""
+            meetings.add((r["meeting_date"], venue or ""))
             if r["status"] == "SETTLED":
                 settled_stake += float(r["total_stake_hkd"])
                 settled_pnl += float(r["pnl_hkd"] or 0.0)
             else:
                 locked_stake += float(r["total_stake_hkd"])
-            entries.append({
+            manual_entries.append({
                 "id": r["id"],
                 "meeting_date": r["meeting_date"],
+                "venue": venue,
                 "race_no": r["race_no"],
                 "race_name_zh": r["race_name_zh"],
                 "race_name_en": r["race_name_en"],
@@ -458,7 +463,124 @@ class Storage:
                 "payout_hkd": r["payout_hkd"],
                 "pnl_hkd": r["pnl_hkd"],
                 "settled_at": r["settled_at"],
+                "record_source": "MANUAL_T2M",
+                "can_manual_settle": r["status"] == "LOCKED",
+                "archive_detail": None,
             })
+
+        synth_id = -1
+        archive_entries = []
+        for rc in archive["races"]:
+            meetings.add((rc["meeting_date"], rc["venue"]))
+            tickets = _build_1b4l_tickets(rc["banker_no"], rc["legs"], 10.0)
+            stake = 40.0
+            payout = round(float(rc["qin_1b4l_return"] or 0.0), 1)
+            pnl = round(payout - stake, 1)
+            settled_stake += stake
+            settled_pnl += pnl
+            archive_entries.append({
+                "id": synth_id,
+                "meeting_date": rc["meeting_date"],
+                "venue": rc["venue"],
+                "race_no": rc["race_no"],
+                "race_name_zh": rc["race_name_zh"],
+                "race_name_en": f"{rc['venue']} R{rc['race_no']}",
+                "locked_at": rc["locked_at"] or f"{rc['meeting_date']}T00:00:00Z",
+                "execution_mode": "T-3m Auto Lock" if rc["has_pre_race_lock"] else "Official Archive",
+                "alpha_used": 0.0,
+                "strategy_type": "VALUE_ANCHOR",
+                "tickets": tickets,
+                "total_stake_hkd": stake,
+                "avg_ev": 0.0,
+                "status": "SETTLED",
+                "result_top4": rc["top4"],
+                "payout_hkd": payout,
+                "pnl_hkd": pnl,
+                "settled_at": rc["locked_at"] or f"{rc['meeting_date']}T00:00:00Z",
+                "record_source": "AUTO_PRE_RACE_LOCK" if rc["has_pre_race_lock"] else "OFFICIAL_ARCHIVE",
+                "can_manual_settle": False,
+                "archive_detail": {
+                    "banker_no": rc["banker_no"],
+                    "banker_name_zh": rc["banker_name_zh"],
+                    "banker_odds": rc["banker_odds"],
+                    "legs": rc["legs"],
+                    "banker_won": rc["banker_won"],
+                    "banker_placed": rc["banker_placed"],
+                    "qin_1b4l_hit": rc["qin_1b4l_hit"],
+                    "qin_1b4l_return": rc["qin_1b4l_return"],
+                    "qpl_1b4l_hits": rc["qpl_1b4l_hits"],
+                    "qpl_1b4l_return": rc["qpl_1b4l_return"],
+                    "tri_1b4l_hit": rc["tri_1b4l_hit"],
+                    "tri_1b4l_return": rc["tri_1b4l_return"],
+                    "win_div": rc["win_div"],
+                    "qin_div": rc["qin_div"],
+                    "tri_div": rc["tri_div"],
+                    "winner_draw": rc["winner_draw"],
+                    "surface": rc["surface"],
+                    "distance": rc["distance"],
+                    "rail_config": rc["rail_config"],
+                    "has_pre_race_lock": rc["has_pre_race_lock"],
+                },
+            })
+            synth_id -= 1
+
+        pending_entries = []
+        for lk in pending_locks:
+            legs_raw = json.loads(lk["legs_json"] or "[]")
+            leg_nos = [int(x["horse_no"]) for x in legs_raw if x.get("horse_no")]
+            tickets = _build_1b4l_tickets(lk["banker_no"], leg_nos, 10.0)
+            stake = len(tickets) * 10.0
+            meta = card_meta.get((lk["meeting_date"], int(lk["race_no"])))
+            meetings.add((lk["meeting_date"], lk["venue"]))
+            locked_stake += stake
+            pending_entries.append({
+                "id": synth_id,
+                "meeting_date": lk["meeting_date"],
+                "venue": lk["venue"],
+                "race_no": int(lk["race_no"]),
+                "race_name_zh": meta[1] if meta and meta[1] else f"{lk['venue']} 第 {lk['race_no']} 場",
+                "race_name_en": f"{lk['venue']} R{lk['race_no']}",
+                "locked_at": lk["locked_at"],
+                "execution_mode": "T-3m Auto Lock",
+                "alpha_used": lk["alpha_used"] or 0.0,
+                "strategy_type": "VALUE_ANCHOR",
+                "tickets": tickets,
+                "total_stake_hkd": stake,
+                "avg_ev": 0.0,
+                "status": "LOCKED",
+                "result_top4": None,
+                "payout_hkd": None,
+                "pnl_hkd": None,
+                "settled_at": None,
+                "record_source": "AUTO_PRE_RACE_LOCK",
+                "can_manual_settle": False,
+                "archive_detail": {
+                    "banker_no": lk["banker_no"],
+                    "banker_name_zh": lk["banker_name_zh"] or "",
+                    "banker_odds": lk["banker_odds"],
+                    "legs": leg_nos,
+                    "banker_won": False,
+                    "banker_placed": False,
+                    "qin_1b4l_hit": False,
+                    "qin_1b4l_return": 0.0,
+                    "qpl_1b4l_hits": 0,
+                    "qpl_1b4l_return": 0.0,
+                    "tri_1b4l_hit": False,
+                    "tri_1b4l_return": 0.0,
+                    "win_div": None,
+                    "qin_div": None,
+                    "tri_div": None,
+                    "winner_draw": None,
+                    "surface": "",
+                    "distance": 0,
+                    "rail_config": "",
+                    "has_pre_race_lock": True,
+                },
+            })
+            synth_id -= 1
+
+        entries = manual_entries + pending_entries + archive_entries
+        entries.sort(key=lambda e: (e["meeting_date"], e["race_no"], e["id"]), reverse=True)
 
         return {
             "summary": {
@@ -469,6 +591,10 @@ class Storage:
                 "settled_stake_hkd": round(settled_stake, 0),
                 "settled_pnl_hkd": round(settled_pnl, 0),
                 "settled_roi_pct": round((settled_pnl / settled_stake * 100.0) if settled_stake > 0 else 0.0, 2),
+                "manual_entries_count": len(manual_entries),
+                "live_archive_count": len(archive_entries) + len(pending_entries),
+                "meetings_count": len(meetings),
+                "archive_kpis": archive["kpis"],
             },
             "entries": entries,
         }
@@ -1350,6 +1476,58 @@ class Storage:
                     (json.dumps(top4), payout, pnl, settled_at, int(r["id"])),
                 )
             return len(rows)
+
+    def list_archived_meetings(self) -> List[Dict[str, Any]]:
+        with self._connect() as conn:
+            card_rows = conn.execute(
+                """
+                SELECT meeting_date, venue, COUNT(*) AS cnt
+                FROM meeting_card_archive
+                GROUP BY meeting_date, venue
+                ORDER BY meeting_date DESC, venue ASC
+                LIMIT 60
+                """
+            ).fetchall()
+            res_rows = conn.execute(
+                """
+                SELECT meeting_date, venue, COUNT(*) AS cnt
+                FROM race_official_results
+                GROUP BY meeting_date, venue
+                """
+            ).fetchall()
+            lock_rows = conn.execute(
+                """
+                SELECT meeting_date, venue, COUNT(*) AS cnt
+                FROM race_pre_race_locks
+                GROUP BY meeting_date, venue
+                """
+            ).fetchall()
+
+        fin_map = {(r["meeting_date"], r["venue"]): int(r["cnt"]) for r in res_rows}
+        lock_map = {(l["meeting_date"], l["venue"]): int(l["cnt"]) for l in lock_rows}
+        merged: Dict[Tuple[str, str], Dict[str, Any]] = {}
+        for c in card_rows:
+            k = (c["meeting_date"], c["venue"])
+            merged[k] = {
+                "meeting_date": c["meeting_date"],
+                "venue": c["venue"],
+                "venue_zh": "跑馬地" if c["venue"] == "HV" else "沙田",
+                "total_races": int(c["cnt"]),
+                "finished_races": fin_map.get(k, 0),
+                "locked_races": lock_map.get(k, 0),
+            }
+        for r in res_rows:
+            k = (r["meeting_date"], r["venue"])
+            if k not in merged:
+                merged[k] = {
+                    "meeting_date": r["meeting_date"],
+                    "venue": r["venue"],
+                    "venue_zh": "跑馬地" if r["venue"] == "HV" else "沙田",
+                    "total_races": int(r["cnt"]),
+                    "finished_races": int(r["cnt"]),
+                    "locked_races": lock_map.get(k, 0),
+                }
+        return sorted(merged.values(), key=lambda x: (x["meeting_date"], x["venue"]), reverse=True)
 
 
 

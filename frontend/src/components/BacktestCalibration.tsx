@@ -7,6 +7,7 @@ import { BacktestResponse, Lang, MeetingResponse, ResultsArchiveResponse } from 
 interface BacktestCalibrationProps {
   lang: Lang;
   meeting?: MeetingResponse | null;
+  onOpenHistoryRace?: (meetingDate: string, venue: string, raceNo: number) => void;
 }
 
 const EquityChart: React.FC<{ data: BacktestResponse['equity_curve']; lang: Lang }> = ({ data, lang }) => {
@@ -106,9 +107,14 @@ const CalibrationChart: React.FC<{ data: BacktestResponse['calibration_curve']; 
   );
 };
 
-export const BacktestCalibration: React.FC<BacktestCalibrationProps> = ({ lang, meeting }) => {
+export const BacktestCalibration: React.FC<BacktestCalibrationProps> = ({
+  lang,
+  meeting,
+  onOpenHistoryRace,
+}) => {
   const [data, setData] = useState<BacktestResponse | null>(null);
   const [archive, setArchive] = useState<ResultsArchiveResponse | null>(null);
+  const [meetingFilter, setMeetingFilter] = useState<string>('ALL');
   const [err, setErr] = useState<string | null>(null);
 
   useEffect(() => {
@@ -132,6 +138,17 @@ export const BacktestCalibration: React.FC<BacktestCalibrationProps> = ({ lang, 
 
   const k = data.kpis;
   const ak = archive?.kpis;
+  const archiveMeetingOptions = Array.from(
+    new Map(
+      (archive?.races ?? []).map((r) => [
+        `${r.meeting_date}|${r.venue}`,
+        { meeting_date: r.meeting_date, venue: r.venue },
+      ]),
+    ).values(),
+  ).sort((a, b) => b.meeting_date.localeCompare(a.meeting_date));
+  const visibleArchiveRaces = (archive?.races ?? []).filter((r) =>
+    meetingFilter === 'ALL' ? true : `${r.meeting_date}|${r.venue}` === meetingFilter,
+  );
   const focus3AuditRaces = (meeting?.races ?? []).filter(
     (r) => r.six_d_summary && r.six_d_summary.focus3_winner_hit !== null,
   );
@@ -149,25 +166,45 @@ export const BacktestCalibration: React.FC<BacktestCalibrationProps> = ({ lang, 
             <span>
               {t(
                 lang,
-                '獨立保存實戰賽果歸檔與模型校準（持續回饋未來預測）',
+                '真實實戰歸檔與模型校準（與「帳本」同一數據源）',
                 'Permanent Live Results Archive & Feedback Calibration',
               )}
             </span>
             <span className="tag tag-emerald">
+              {t(lang, '真實實戰紀錄', 'REAL LIVE DATA')}
+            </span>
+            <span className="tag tag-sky">
               {archive ? `${archive.total_archived_races} ${t(lang, '場已歸檔', 'archived')}` : '0'}
             </span>
             {archive && archive.total_meetings > 0 && (
-              <span className="tag tag-sky">
+              <span className="tag tag-muted">
                 {archive.total_meetings} {t(lang, '個賽日', 'meetings')}
               </span>
             )}
           </h2>
-          <div style={{ fontSize: 11, color: 'var(--text-secondary)' }}>
-            {t(
-              lang,
-              '每場完場自動保存官方名次／派彩／沿途走位／400m分段，並即時回饋場地偏差與校準模型。',
-              'Official results, dividends, running positions & sectionals persist in D1 and feed future track-bias priors.',
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+            {archiveMeetingOptions.length > 0 && (
+              <select
+                id="backtest-meeting-filter"
+                className="meeting-select mono"
+                value={meetingFilter}
+                onChange={(e) => setMeetingFilter(e.target.value)}
+              >
+                <option value="ALL">{t(lang, '全部賽日', 'All Meetings')}</option>
+                {archiveMeetingOptions.map((m) => (
+                  <option key={`${m.meeting_date}|${m.venue}`} value={`${m.meeting_date}|${m.venue}`}>
+                    {m.meeting_date} {m.venue}
+                  </option>
+                ))}
+              </select>
             )}
+            <div style={{ fontSize: 11, color: 'var(--text-secondary)' }}>
+              {t(
+                lang,
+                '官方名次／派彩／走位／分段永久保存於 D1，並同步至「帳本」。',
+                'Persisted in D1 and synced with the unified Ledger tab.',
+              )}
+            </div>
           </div>
         </div>
         <div className="panel-body">
@@ -262,10 +299,11 @@ export const BacktestCalibration: React.FC<BacktestCalibrationProps> = ({ lang, 
                       <th>{t(lang, '官方前四', 'Official Top-4')}</th>
                       <th>{t(lang, '主要派彩 ($10)', 'Dividends ($10)')}</th>
                       <th>{t(lang, '命中檢核', 'Hit Check')}</th>
+                      <th>{t(lang, '詳情', 'Open')}</th>
                     </tr>
                   </thead>
                   <tbody>
-                    {archive.races.map((rc) => {
+                    {visibleArchiveRaces.map((rc) => {
                       const matchedRace =
                         meeting && meeting.meeting_date === rc.meeting_date
                           ? meetingRaceByNo.get(rc.race_no)
@@ -339,6 +377,18 @@ export const BacktestCalibration: React.FC<BacktestCalibrationProps> = ({ lang, 
                               </div>
                             )}
                           </td>
+                          <td>
+                            {onOpenHistoryRace && (
+                              <button
+                                type="button"
+                                className="btn"
+                                style={{ padding: '2px 7px', fontSize: 10.5 }}
+                                onClick={() => onOpenHistoryRace(rc.meeting_date, rc.venue, rc.race_no)}
+                              >
+                                {t(lang, '查看', 'View')}
+                              </button>
+                            )}
+                          </td>
                         </tr>
                       );
                     })}
@@ -353,7 +403,7 @@ export const BacktestCalibration: React.FC<BacktestCalibrationProps> = ({ lang, 
       <div>
         <div style={{ marginBottom: 12, fontSize: 12, color: 'var(--text-secondary)' }}>
           <strong style={{ color: 'var(--text-primary)' }}>
-            {t(lang, 'SQLite 持久化向前滾動樣本外回測（示範基準）', 'SQLite Walk-Forward Out-of-Sample Audit (Baseline)')}
+            {t(lang, '模擬歷史示範集（240 場合成樣本外基準 · 非真實派彩）', 'Simulated Historical Demo Set (240-Race Synthetic Baseline)')}
           </strong>{' '}
           · {data.total_races} {t(lang, '場', 'races')} · {data.seasons}
           <span className="tag tag-amber" style={{ marginLeft: 8 }}>
